@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.9.7
+- Menu: drag to scroll (arrows removed), real clipping, hidden tabs no longer steal taps (buttons always work)
+- Rings: hollow, thick, coloured, smaller; number of window frames (and ms) above; clicks only, no release rings
+- Counter rows like the reference: 1, 2, 3, 4, 5-6, 7-8, 9-12, 13-15
+- PLAY analyses first (counts frames), then plays; a death restarts the macro
+
+
 ## v2.9.6
 <cy>PLAY works on its own</c>
 - PLAY starts the macro right away, it no longer waits for (or depends on) the analysis
