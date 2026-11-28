@@ -26,7 +26,10 @@ float neighbourSize(CCNode* menu, float fallback) {
 CCNode* makeBtnSprite(float size) {
     auto holder = CCNode::create();
     holder->setContentSize(CCSize{size, size});
-    if (auto img = CCSprite::create("xfc-circle.png"_spr)) {
+    auto img = CCSprite::create("xfc-circle-uhd.png"_spr);
+    if (!img) img = CCSprite::create("xfc-circle.png"_spr);
+    if (img) {
+        if (auto tx = img->getTexture()) tx->setAntiAliasTexParameters();
         auto cs = img->getContentSize();
         img->setScale(size / std::max(1.f, std::max(cs.width, cs.height)));
         img->setPosition(ccp(size / 2.f, size / 2.f));

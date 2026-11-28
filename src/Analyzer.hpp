@@ -14,20 +14,16 @@ struct Tier { double maxFrames; const char* label; uint8_t r, g, b; };
 
 // 12 buckets, tightest -> loosest. A window of w frames lands in the first bucket with w <= maxFrames
 // (0-1 also holds every sub-frame window). Colours are defaults; the mod lets users override them.
-inline constexpr size_t kTierCount = 12;
+inline constexpr size_t kTierCount = 8;
 inline constexpr std::array<Tier, kTierCount> kTiers{{
-    {1.0,  "0-1",   255,  70,  80},
-    {2.0,  "1-2",   255, 115, 115},
-    {3.0,  "2-3",   255, 160,  80},
-    {4.0,  "3-4",   255, 215,  90},
-    {5.0,  "4-5",   170, 235, 100},
-    {6.0,  "5-6",    90, 230, 130},
-    {7.0,  "6-7",    80, 225, 225},
-    {8.0,  "7-8",    80, 160, 255},
-    {9.0,  "8-9",   110, 125, 255},
-    {10.0, "9-10",  160, 110, 255},
-    {15.0, "10-15", 200, 120, 255},
-    {20.0, "15-20", 255, 130, 230},
+    {1.0,  "1",     255,  80, 110},
+    {2.0,  "2",     255, 150,  40},
+    {3.0,  "3",     255, 225,  60},
+    {4.0,  "4",     255, 255, 255},
+    {6.0,  "5-6",    80, 230, 100},
+    {8.0,  "7-8",    80, 190, 255},
+    {12.0, "9-12",  120, 130, 255},
+    {1e9,  "13-15", 255, 100, 230},
 }};
 
 inline int tierFor(double frames) {
@@ -62,6 +58,12 @@ struct Window {
     double frames = 0;                // reported window, in frames
     int    tier = 0;
     double ms(double fps) const { return frames / fps * 1000.0; }
+    // A click matters only if a hazard really limits it: it survives, at least one side ends at a real hazard (not the
+    // maxShift cap and not a neighbouring input) and the window is not huge. Empty / far-from-hazard clicks are skipped.
+    bool relevant(int maxShift = 30) const {
+        if (baseDies || frames > 15.0) return false;
+        return (early < maxShift && !blockedEarly) || (late < maxShift && !blockedLate);
+    }
 };
 
 inline Window analyzeClick(Backend& b, size_t idx, int maxShift = 30) {
@@ -97,7 +99,7 @@ struct Summary {
 
 inline Summary summarize(const std::vector<Window>& ws) {
     Summary s;
-    for (auto& w : ws) { s.perTier[w.tier]++; s.total++; s.tightest = std::min(s.tightest, w.frames); }
+    for (auto& w : ws) { if (!w.relevant()) continue; s.perTier[w.tier]++; s.total++; s.tightest = std::min(s.tightest, w.frames); }
     return s;
 }
 

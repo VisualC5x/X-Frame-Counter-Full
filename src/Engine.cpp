@@ -60,8 +60,9 @@ bool State::levelMatches(std::string& why) {
 }
 
 void State::analyzeAndPlay() {
-    // PLAY never waits for the analysis: the macro is played right away (click windows show only if it was analysed before)
+    // PLAY: analyse first when there is no analysis yet (so frames are counted and shown), then play by itself
     if (!ensureMacro()) return;
+    if (windows.empty()) { playAfter = true; startAnalysis(); if (phase != Phase::Recording && !starting) { playAfter = false; startPlayback(); } return; }
     startPlayback();
 }
 
@@ -247,6 +248,7 @@ void State::stopPlayback() { if (playing) { playing = false; status = "Stopped";
 void State::announce(size_t ordinal) {
     if (ordinal >= windows.size()) return;
     auto& w = windows[ordinal];
+    if (!w.relevant()) return;                       // free / empty click: no counter, no circle, no sound
     bool sub = w.early + w.late + 1 < 2;
     double gap = std::min(w.gapEarly > 0 ? w.gapEarly : 1e9, w.gapLate > 0 ? w.gapLate : 1e9);
     playTierSound(w.tier);
@@ -305,7 +307,6 @@ class $modify(XFCBase, GJBaseGameLayer) {
                 while (s.next < s.run.size() && (int)s.run[s.next].frame <= f) {
                     auto& in = s.run[s.next];
                     this->handleButton(in.down, in.button, !in.player2);
-                    if (!in.down && opt("show-rings") && opt("show-release-rings")) spawnRing(pl, (int)in.frame, false, in.player2, nullptr, s.macro.fps);
                     if (in.down && !s.windows.empty()) {
                         auto it = std::find(s.clickInput.begin(), s.clickInput.end(), s.next);
                         if (it != s.clickInput.end()) s.announce(it - s.clickInput.begin());
@@ -319,11 +320,6 @@ class $modify(XFCBase, GJBaseGameLayer) {
                 while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame <= f) {
                     if ((int)s.macro.inputs[s.clickInput[s.nextClick]].frame >= s.lastFrame) s.announce(s.nextClick);
                     s.nextClick++;
-                }
-                while (s.nextInput < s.macro.inputs.size() && (int)s.macro.inputs[s.nextInput].frame <= f) {
-                    auto& in = s.macro.inputs[s.nextInput];
-                    if (!in.down && (int)in.frame >= s.lastFrame && opt("show-rings") && opt("show-release-rings")) spawnRing(pl, (int)in.frame, false, in.player2, nullptr, s.macro.fps);
-                    s.nextInput++;
                 }
                 s.lastFrame = f;
             }
@@ -352,6 +348,8 @@ class $modify(XFCPlay, PlayLayer) {
     void loadFromCheckpoint(CheckpointObject* c) {
         PlayLayer::loadFromCheckpoint(c);
         if (c) m_gameState.m_currentProgress = c->m_gameState.m_currentProgress;   // frame always matches the checkpoint
+        auto& s = State::get();
+        if (s.playing && !s.simulating) { s.next = 0; while (s.next < s.run.size() && (int)s.run[s.next].frame < m_gameState.m_currentProgress) s.next++; }
     }
     void levelComplete() {
         auto& s = State::get();
@@ -362,7 +360,7 @@ class $modify(XFCPlay, PlayLayer) {
         PlayLayer::resetLevel();
         auto& s = State::get();
         clearRings();
-        if (!s.simulating && s.hud) { s.hud->resetCounts(); s.nextClick = 0; s.nextInput = 0; s.lastFrame = -1; }
+        if (!s.simulating) { s.next = 0; s.nextClick = 0; s.nextInput = 0; s.lastFrame = -1; if (s.hud) s.hud->resetCounts(); }   // a death restarts the macro from its first input
     }
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
@@ -598,7 +596,7 @@ struct Driver : CCNode {
         if (s.hud) s.hud->setStatus("XFC: " + msg, p == Phase::Done ? ccColor3B{90, 255, 130} : ccColor3B{255, 90, 100}, p == Phase::Done ? 4.f : 12.f);
         this->removeFromParent();
         if (p == Phase::Done && s.playAfter) { s.playAfter = false; s.startPlayback(); }
-        else if (p != Phase::Done) s.playAfter = false;
+        else if (p != Phase::Done && s.playAfter) { s.playAfter = false; s.startPlayback(); }   // analysis failed: still play the macro
     }
 
     void tick(float dt) {

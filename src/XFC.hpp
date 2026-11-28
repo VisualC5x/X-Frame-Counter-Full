@@ -24,8 +24,8 @@ inline const char* font() { return "bigFont.fnt"; }
 namespace detail {
 struct SetDef { const char* k; double v; };
 inline constexpr SetDef kSetDefs[] = {
-    {"show-hud", 1}, {"show-tiers", 1}, {"show-ms", 1}, {"hud-scale", 1.0}, {"show-rings", 1}, {"show-release-rings", 1}, {"ring-label", 1},
-    {"ring-scale", 1.3}, {"ring-time", 1.5}, {"tps-enabled", 0}, {"tps", 240}, {"fps-enabled", 0}, {"fps", 60},
+    {"show-hud", 1}, {"show-tiers", 1}, {"show-ms", 1}, {"hud-scale", 1.0}, {"show-rings", 1}, {"ring-label", 1},
+    {"ring-scale", 1.0}, {"ring-time", 1.5}, {"tps-enabled", 0}, {"tps", 240}, {"fps-enabled", 0}, {"fps", 60},
     {"link-xdbot", 1}, {"max-shift", 30}, {"horizon", 600}, {"show-frame", 1}, {"keep-last-window", 1},
     {"tier-sounds", 1}, {"sound-volume", 0.6}, };
 inline double setDef(std::string_view k) { for (auto& d : kSetDefs) if (k == d.k) return d.v; return 0; }

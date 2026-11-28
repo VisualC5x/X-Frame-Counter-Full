@@ -28,7 +28,7 @@ inline ccColor4F c4(ccColor3B c, float a = 1.f) { return {c.r / 255.f, c.g / 255
 inline void roundInto(CCDrawNode* d, float w, float h, float r, ccColor3B fill, float a = 1.f, ccColor3B border = {0, 0, 0}, float bw = 0.f) {
     r = std::min(r, std::min(w, h) / 2.f);
     std::vector<CCPoint> p;
-    const int seg = 6;
+    const int seg = 20;
     auto arc = [&](float cx, float cy, float a0) {
         for (int i = 0; i <= seg; i++) { float t = a0 + (float)i / seg * 1.5707963f; p.push_back(ccp(cx + r * std::cos(t), cy + r * std::sin(t))); }
     };
@@ -41,13 +41,30 @@ inline CCDrawNode* rrect(float w, float h, float r, ccColor3B fill, float a = 1.
 // filled circle / ring outline as a polygon (drawDot is not reliable on every device)
 inline void circleInto(CCDrawNode* d, float cx, float cy, float r, ccColor3B fill, float a = 1.f, float ringW = 0.f) {
     std::vector<CCPoint> p;
-    for (int i = 0; i < 24; i++) { float t = (float)i * 6.2831853f / 24.f; p.push_back(ccp(cx + r * std::cos(t), cy + r * std::sin(t))); }
+    for (int i = 0; i < 72; i++) { float t = (float)i * 6.2831853f / 72.f; p.push_back(ccp(cx + r * std::cos(t), cy + r * std::sin(t))); }
     d->drawPolygon(p.data(), (unsigned)p.size(), c4(fill, ringW > 0.f ? 0.f : a), ringW, c4(fill, ringW > 0.f ? 1.f : 0.f));
 }
 inline std::string lowerStr(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
 
 // A menu that ignores taps outside of its scroll window and turns a finger drag into scrolling.
 // A tap on a button still presses it; as soon as the finger moves it becomes a scroll and the button is released unpressed.
+// scissor-clipped node (the same technique GD's own scroll layers use): children outside the box are simply not drawn
+class ClipNode : public CCNode {
+public:
+    static ClipNode* create(CCSize sz) { auto r = new ClipNode(); if (r && r->init()) { r->setContentSize(sz); r->autorelease(); return r; } delete r; return nullptr; }
+    void visit() override {
+        if (!this->isVisible()) return;
+        auto s = this->getContentSize();
+        auto a = this->convertToWorldSpace(ccp(0, 0)), b = this->convertToWorldSpace(ccp(s.width, s.height));
+        float x = std::min(a.x, b.x), y = std::min(a.y, b.y), w = std::abs(b.x - a.x), h = std::abs(b.y - a.y);
+        glEnable(GL_SCISSOR_TEST);
+        CCEGLView::get()->setScissorInPoints(x, y, w, h);
+        CCNode::visit();
+        glDisable(GL_SCISSOR_TEST);
+    }
+};
+inline bool shownOnScreen(CCNode* n) { for (; n; n = n->getParent()) if (!n->isVisible()) return false; return true; }
+
 class ClipMenu : public CCMenu {
 public:
     CCNode* m_clip = nullptr;
@@ -61,7 +78,7 @@ public:
     }
     bool ccTouchBegan(CCTouch* t, CCEvent* e) override {
         m_mine = false; m_drag = false; m_tracking = false;
-        if (!m_clip || !this->isVisible()) return false;
+        if (!m_clip || !shownOnScreen(this)) return false;
         auto p = m_clip->convertTouchToNodeSpace(t); auto s = m_clip->getContentSize();
         if (p.x < 0 || p.y < 0 || p.x > s.width || p.y > s.height) return false;
         m_mine = true; m_last = m_start = p;
@@ -171,7 +188,10 @@ protected:
         return n;
     }
     CCSprite* icon(const std::string& name, float size, CCPoint pos, CCNode* parent, int z = 2) {
-        auto ic = CCSprite::create(name.c_str()); if (!ic) return nullptr;
+        // always the ultra-HD picture, even on low graphics, scaled down smoothly = sharp icons everywhere
+        std::string hq = name; auto dot = hq.rfind(".png"); if (dot != std::string::npos) hq.insert(dot, "-uhd");
+        auto ic = CCSprite::create(hq.c_str()); if (!ic) ic = CCSprite::create(name.c_str()); if (!ic) return nullptr;
+        if (auto tx = ic->getTexture()) tx->setAntiAliasTexParameters();
         ic->setScale(size / std::max(1.f, std::max(ic->getContentWidth(), ic->getContentHeight())));
         ic->setPosition(pos); parent->addChild(ic, z); return ic;
     }
@@ -194,21 +214,13 @@ protected:
         float maxS = std::max(0.f, p.contentH - p.viewH);
         p.scroll = std::clamp(p.scroll, 0.f, maxS);
         p.body->setPositionY(p.viewH + p.scroll);
-        for (auto& r : p.rows) {
-            float top = r.top + p.viewH + p.scroll, bot = r.bottom + p.viewH + p.scroll;
-            bool vis = bot >= -kEdge && top <= p.viewH + kEdge;
-            r.node->setVisible(vis);
-            for (auto it : r.items) it->setVisible(vis);
-        }
     }
     void scrollBy(int id, float dy) { auto& p = m_pages[id]; if (p.view) { p.scroll += dy; applyScroll(p); } }
-    void onScrollUp(CCObject*) { scrollBy(m_tab, -kListH * 1.6f); }
-    void onScrollDown(CCObject*) { scrollBy(m_tab, kListH * 1.6f); }
 
     void makePage(int id, CCNode* parent, float reserveTop = 0.f) {
         float oldScroll = m_pages[id].scroll;
         Page& p = m_pages[id]; p = Page(); p.scroll = oldScroll; p.w = CW; p.viewH = CH - reserveTop;
-        p.view = CCNode::create(); p.view->setContentSize({CW, p.viewH}); p.view->setPosition(CX, FOOT); parent->addChild(p.view);
+        p.view = ClipNode::create({CW, p.viewH}); p.view->setPosition(CX, FOOT); parent->addChild(p.view);
         p.body = CCNode::create(); p.view->addChild(p.body);
         p.menu = ClipMenu::create(p.view); p.menu->setPosition(0, 0); p.menu->setTouchPriority(prio());
         p.menu->m_scroll = [this, id](float dy) { scrollBy(id, dy); };
@@ -316,16 +328,6 @@ protected:
             txt("x", 0.5f, kText, {kCloseD / 2, kCloseD / 2 + 0.5f}, n, {0.5f, 0.5f});
             auto b = CCMenuItemSpriteExtra::create(n, nullptr, this, menu_selector(XFCPanel::onCloseBtn));
             b->setPosition({W - 14.f - kCloseD / 2, H - 14.f - kCloseD / 2}); top->addChild(b);
-            for (int dir = 0; dir < 2; dir++) {                       // scroll arrows: a second way to move long pages, besides dragging
-                auto a = CCNode::create(); a->setContentSize({kCloseD, kCloseD});
-                a->addChild(rrect(kCloseD, kCloseD, kCloseD / 2, kBtn, 1.f, kBorder, 1.2f));
-                auto g = CCDrawNode::create(); float m = kCloseD / 2, k = 5.f;
-                CCPoint up[3] = {ccp(m - k, m - k / 2), ccp(m + k, m - k / 2), ccp(m, m + k / 1.2f)};
-                CCPoint dn[3] = {ccp(m - k, m + k / 2), ccp(m + k, m + k / 2), ccp(m, m - k / 1.2f)};
-                g->drawPolygon(dir == 0 ? up : dn, 3, c4(kAcc2), 0, c4(kAcc2, 0)); a->addChild(g);
-                auto ab = CCMenuItemSpriteExtra::create(a, nullptr, this, dir == 0 ? menu_selector(XFCPanel::onScrollUp) : menu_selector(XFCPanel::onScrollDown));
-                ab->setPosition({W - 14.f - kCloseD / 2 - (kCloseD + 8.f) * (dir == 0 ? 2 : 1), H - 14.f - kCloseD / 2}); top->addChild(ab);
-            }
         }
 
         // footer: status + progress
@@ -422,7 +424,7 @@ protected:
         makePage(2, m_tabs[2]); auto& p = m_pages[2];
         section(p, "COUNTER");
         addToggle(p, "show-hud", "Show counter");
-        addToggle(p, "show-tiers", "Window rows 0-1 ... 15-20");
+        addToggle(p, "show-tiers", "Counter rows (1 ... 13-15)");
         addToggle(p, "show-ms", "Window in ms");
         addToggle(p, "show-frame", "Frame counter");
         addToggle(p, "keep-last-window", "Keep last click window");
@@ -430,7 +432,6 @@ protected:
         note(p, "The counter sits in the top-left corner of the play screen");
         section(p, "CLICK CIRCLES");
         addToggle(p, "show-rings", "Circle on every click");
-        addToggle(p, "show-release-rings", "Circle on every release");
         addToggle(p, "ring-label", "Exact frame on circle");
         addStep(p, "ring-scale", "Circle size");
         addStep(p, "ring-time", "Circle lifetime (0 = stay)");
@@ -620,7 +621,12 @@ protected:
 
 public:
     void closeFromOutside() { s_openPanel = nullptr; this->onClose(nullptr); }
-    void onClose(CCObject* s) override { s_openPanel = nullptr; Popup::onClose(s); }
+    void onClose(CCObject* s) override {
+        s_openPanel = nullptr;
+        if (m_search) m_search->setEnabled(false);
+        this->unscheduleAllSelectors();
+        Popup::onClose(s);
+    }
 
     static XFCPanel* create() {
         auto r = new XFCPanel();

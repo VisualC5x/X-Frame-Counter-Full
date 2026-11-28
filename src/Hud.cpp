@@ -21,7 +21,8 @@ Hud::~Hud() { if (State::get().hud == this) State::get().hud = nullptr; }
 
 std::string fmtFrames(const Window& w) {
     bool sub = w.early + w.late + 1 < 2;
-    return sub ? fmt::format("{:.3f}", w.frames) : fmt::format("{:.0f}", w.frames);
+    if (!sub) return fmt::format("{:.0f}", w.frames);
+    return w.frames < 0.1 ? fmt::format("{:.2f}", w.frames) : fmt::format("{:.1f}", w.frames);
 }
 
 Hud* Hud::create() { auto r = new Hud(); if (r && r->init()) { r->autorelease(); return r; } delete r; return nullptr; }
@@ -125,51 +126,47 @@ void clearRings() {
     g_rings.clear();
 }
 
-// Thick, very visible circle around the player at the exact moment of an input:
-//   click   -> big ring in the colour of its window, "F<frame>" above and the window in frames below the number
-//   release -> smaller white ring, "R<frame>" under the ring
+// Hollow, thick, coloured circle where the click happened. Above it: the window in frames (number only) and its ms.
 void spawnRing(PlayLayer* pl, int frame, bool down, bool player2, const Window* w, double fps) {
-    if (!pl || !pl->m_objectLayer) return;
+    (void)frame; (void)fps;
+    if (!down || !w || !pl || !pl->m_objectLayer) return;          // clicks only, never releases
     PlayerObject* who = (player2 && pl->m_player2) ? pl->m_player2 : pl->m_player1;
     if (!who) return;
     float sc = std::clamp((float)optD("ring-scale"), 0.2f, 3.f);
-    double life = optD("ring-time");              // 0 = stay until the attempt resets
-    ccColor3B c3 = (down && w) ? tierColor(w->tier) : ccColor3B{255, 255, 255};
+    double life = optD("ring-time");
+    ccColor3B c3 = tierColor(w->tier);
     ccColor4F col{c3.r / 255.f, c3.g / 255.f, c3.b / 255.f, 1.f};
 
     auto node = CCNode::create();
     node->setPosition(who->getPosition());
     pl->m_objectLayer->addChild(node, 2000);
-    std::erase_if(g_rings, [](auto& r) { return !r || !r->getParent(); });   // forget rings that already faded out
+    std::erase_if(g_rings, [](auto& r) { return !r || !r->getParent(); });
     g_rings.push_back(node);
 
-    const int N = 48; float R = (down ? 27.f : 19.f) * sc, T = (down ? 5.5f : 4.5f) * sc;
-    CCPoint pts[N];
-    for (int i = 0; i < N; i++) pts[i] = ccp(R * std::cos(i * 6.2831853f / N), R * std::sin(i * 6.2831853f / N));
+    // measured from the reference picture: outer radius 10.5, ring 4.5 thick, 1px dark outline outside and inside
+    const int N = 72; const float R = 10.5f * sc, T = 4.5f * sc, O = 0.9f * sc;
+    auto circle = [&](CCDrawNode* d, float r, float bw, ccColor4F c) {
+        CCPoint p[N]; for (int i = 0; i < N; i++) p[i] = ccp(r * std::cos(i * 6.2831853f / N), r * std::sin(i * 6.2831853f / N));
+        d->drawPolygon(p, N, {0, 0, 0, 0.f}, bw, c);
+    };
     auto draw = CCDrawNode::create();
-    draw->drawPolygon(pts, N, {col.r, col.g, col.b, down ? 0.20f : 0.10f}, T, col);      // thick ring
-    float R2 = R + T * 0.9f; CCPoint o[N];                                               // dark outline so it reads on any background
-    for (int i = 0; i < N; i++) o[i] = ccp(R2 * std::cos(i * 6.2831853f / N), R2 * std::sin(i * 6.2831853f / N));
-    draw->drawPolygon(o, N, {0, 0, 0, 0.f}, 1.5f * sc, {0, 0, 0, 0.75f});
+    circle(draw, R + O, O, {0, 0, 0, 1.f});            // dark outside edge
+    circle(draw, R, T, col);                            // the coloured ring, hollow inside
+    circle(draw, R - T, O, {0, 0, 0, 1.f});            // dark edge of the hole
     node->addChild(draw);
 
     if (optB("ring-label")) {
-        auto label = [&](const std::string& t, float scale, CCPoint pos, ccColor3B c) {
-            auto sh = CCLabelBMFont::create(t.c_str(), font());                           // black shadow: readable on white blocks too
-            sh->setScale(scale); sh->setColor({0, 0, 0}); sh->setOpacity(220); sh->setPosition(pos + ccp(1.6f * sc, -1.6f * sc)); node->addChild(sh);
-            auto l = CCLabelBMFont::create(t.c_str(), font());
-            l->setScale(scale); l->setColor(c); l->setPosition(pos); node->addChild(l);
+        auto label = [&](const std::string& t, float scale, CCPoint pos, ccColor3B c, float ol) {
+            for (auto d : {ccp(ol, 0), ccp(-ol, 0), ccp(0, ol), ccp(0, -ol), ccp(ol, ol), ccp(-ol, -ol), ccp(ol, -ol), ccp(-ol, ol)}) {
+                auto sh = CCLabelBMFont::create(t.c_str(), font()); sh->setScale(scale); sh->setColor({0, 0, 0}); sh->setPosition(pos + d); node->addChild(sh);
+            }
+            auto l = CCLabelBMFont::create(t.c_str(), font()); l->setScale(scale); l->setColor(c); l->setPosition(pos); node->addChild(l);
         };
-        if (down) {
-            label(fmt::format("F{}", frame), 0.62f * sc, {0, R + T + 10.f * sc}, c3);                       // exact frame of the click
-            if (w) label(fmtFrames(*w) + " f", 0.40f * sc, {0, R + T + 25.f * sc}, c3);                    // its window
-        } else {
-            label(fmt::format("R{}", frame), 0.56f * sc, {0, -(R + T + 10.f * sc)}, c3);                   // exact frame of the release
-        }
+        label(fmtFrames(*w), 0.29f * sc, {0, R + 11.5f * sc}, c3, 0.8f * sc);
+        if (optB("show-ms")) { double ms = w->ms(fps > 1 ? fps : 240.0); label(ms < 10 ? fmt::format("{:.1f}ms", ms) : fmt::format("{:.0f}ms", ms), 0.15f * sc, {0, R + 4.f * sc}, {235, 235, 235}, 0.5f * sc); }
     }
-    (void)fps;
     node->setScale(0.3f);
-    node->runAction(CCEaseBackOut::create(CCScaleTo::create(0.18f, 1.f)));
+    node->runAction(CCEaseBackOut::create(CCScaleTo::create(0.15f, 1.f)));
     if (life > 0) node->runAction(CCSequence::create(CCDelayTime::create((float)life), CCFadeOut::create(0.3f), CCRemoveSelf::create(), nullptr));
 }
 
