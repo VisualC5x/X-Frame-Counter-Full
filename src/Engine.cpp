@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <fstream>
 #include <cmath>
+#include <tuple>
+#include <chrono>
 
 namespace xfc {
 
@@ -288,11 +290,24 @@ void clearHeld(GJBaseGameLayer* gl) {
 }
 
 void injectInput(GJBaseGameLayer* gl, const Input& in) {
-    if (in.down && in.button >= 1 && in.button <= 3) {
-        PlayerObject* p = in.player2 ? gl->m_player2 : gl->m_player1;
-        if (p && p->m_holdingButtons[in.button]) gl->handleButton(false, in.button, !in.player2);
-    }
+    if (!gl) return;
+    PlayerObject* p = in.player2 ? gl->m_player2 : gl->m_player1;
+    bool tracked = p && in.button >= 1 && in.button <= 3;
+    if (in.down && tracked && p->m_holdingButtons[in.button]) gl->handleButton(false, in.button, !in.player2);
     gl->handleButton(in.down, in.button, !in.player2);
+    if (in.down && tracked && in.button == 1 && !p->m_holdingButtons[in.button]) {
+        // the press was swallowed: do it once more (release first so the game accepts it) and log it
+        log::warn("XFC: click at frame {} was ignored by the game, injecting it again", in.frame);
+        gl->handleButton(false, in.button, !in.player2);
+        gl->handleButton(true, in.button, !in.player2);
+    }
+}
+// Injects ONE frame-group of due inputs per physics step. If a step was ever missed, a press and its release are not
+// squeezed into the same step (that would cancel the click): the hold length is kept.
+template <class F> void injectDue(const std::vector<Input>& run, size_t& next, long f, F&& each) {
+    if (next >= run.size() || (long)run[next].frame > f) return;
+    uint32_t grp = run[next].frame;
+    while (next < run.size() && run[next].frame == grp) { each(run[next]); next++; }
 }
 }
 
@@ -347,16 +362,18 @@ class $modify(XFCBase, GJBaseGameLayer) {
             int f = currentFrame(this);
             if (s.playing) {
                 // own playback: inject inputs (same call xdBot makes) and announce clicks
-                while (s.next < s.run.size() && (int)s.run[s.next].frame <= f) {
-                    auto& in = s.run[s.next];
-                    injectInput(this, in);
-                    if (in.down && s.next < s.inputClick.size() && s.inputClick[s.next] >= 0) s.announce((size_t)s.inputClick[s.next]);
-                    s.next++;
+                for (size_t k = s.next; k < s.run.size() && (long)s.run[k].frame <= f && s.run[k].frame == s.run[s.next].frame; k++) {
+                    auto& in = s.run[k];
+                    if (in.down && k < s.inputClick.size() && s.inputClick[k] >= 0) s.announce((size_t)s.inputClick[k]);
                 }
+                injectDue(s.run, s.next, f, [&](const Input& in) { injectInput(this, in); });
                 if (s.next >= s.run.size() && f > (int)s.run.back().frame + 240) s.playing = false;
             } else if (cfgFast().linkXd && cfg().xdLoaded) {
                 // xdBot (or you) drives the inputs: XFC just follows the frame counter and announces each analysed click
-                if (f < s.lastFrame || s.lastFrame < 0) { s.nextClick = 0; s.nextInput = 0; if (s.hud) s.hud->resetCounts(); clearRings(); }
+                if (f < s.lastFrame || s.lastFrame < 0) {
+                    s.nextClick = 0; s.nextInput = 0; if (s.hud) s.hud->resetCounts(); clearRings();
+                    while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame < f) s.nextClick++;   // resync: never replay old clicks as a burst
+                }
                 while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame <= f) {
                     if ((int)s.macro.inputs[s.clickInput[s.nextClick]].frame >= s.lastFrame) s.announce(s.nextClick);
                     s.nextClick++;
@@ -365,10 +382,7 @@ class $modify(XFCBase, GJBaseGameLayer) {
             }
         } else if (pl && this == (GJBaseGameLayer*)pl && s.simulating) {
             long f = s.hiMode ? s.hiStep : currentFrame(this);
-            while (s.next < s.run.size() && (long)s.run[s.next].frame <= f) {
-                auto& in = s.run[s.next++];
-                injectInput(this, in);
-            }
+            injectDue(s.run, s.next, f, [&](const Input& in) { injectInput(this, in); });
         }
         GJBaseGameLayer::processCommands(dt);
     }
@@ -520,29 +534,53 @@ struct GDBackend : Backend {
         return t > lo && t < hi && t >= 0;
     }
 
-    bool survives(size_t click, int shift) override {
+    // ---- cooperative time slicing: the analysis must NEVER block the main thread (that was the "Not responding" freeze).
+    // A query that does not finish inside the slice stays alive between frames; analyzeClick is simply run again and
+    // answers every finished query from `memo`. While `yielded` is set every answer is a dummy and the result is dropped.
+    using Key = std::tuple<int, size_t, long, int>;
+    struct QRes { bool ok; double frac, gap; };
+    std::map<Key, QRes> memo;
+    bool active = false; Key activeKey{}; int qEnd = 0; long qEndHi = 0;
+    bool yielded = false;
+    std::chrono::steady_clock::time_point deadline{};
+    bool timeUp() const { return std::chrono::steady_clock::now() >= deadline; }
+    void edge(int shift, const QRes& r) { if (!r.ok && shift != 0) { frac[shift < 0 ? 0 : 1] = r.frac; gap[shift < 0 ? 0 : 1] = r.gap; } }
+
+    const Ckpt* pickCkpt(int startMin) { const Ckpt* ck = nullptr; for (auto& c : ckpts) { if (c.frame <= startMin) ck = &c; else break; } return ck; }
+
+    bool beginSurvive(size_t click, int shift) {
         size_t ii = s.clickInput[click];
         int cf = (int)s.macro.inputs[ii].frame;
         int target = std::max(0, cf + shift);
-        int startMin = std::max(0, cf - maxShift - 2);
-        const Ckpt* ck = nullptr;
-        for (auto& c : ckpts) { if (c.frame <= startMin) ck = &c; else break; }
-        if (!ck) return true;                                   // before the first checkpoint: nothing to judge
-
+        const Ckpt* ck = pickCkpt(std::max(0, cf - maxShift - 2));
+        if (!ck) return false;                                  // before the first checkpoint: nothing to judge
         s.run = s.macro.inputs;
         s.run[ii].frame = (uint32_t)target;
         std::stable_sort(s.run.begin(), s.run.end(), [](auto& a, auto& b) { return a.frame < b.frame; });
-
         pl->loadFromCheckpoint(ck->obj);
         syncHeld(ck->frame);
         s.next = 0;
         while (s.next < s.run.size() && (int)s.run[s.next].frame < ck->frame) s.next++;
         s.simDied = false; s.simDone = false; s.simDeathFrac = 0; s.simGap = 0;
+        qEnd = cf + horizon;
+        return true;
+    }
 
-        int end = cf + horizon;
-        while (currentFrame(pl) < end && !s.simDied && !s.simDone) if (!stepOne()) { s.simDied = true; s.simDeathFrac = 0; }
-        if (s.simDied && shift != 0) { frac[shift < 0 ? 0 : 1] = s.simDeathFrac; gap[shift < 0 ? 0 : 1] = s.simGap; }
-        return !s.simDied;
+    bool survives(size_t click, int shift) override {
+        if (yielded) return false;
+        Key key{0, click, (long)shift, 0};
+        if (auto it = memo.find(key); it != memo.end()) { edge(shift, it->second); return it->second.ok; }
+        if (!active || activeKey != key) {
+            if (!beginSurvive(click, shift)) { memo[key] = {true, 0, 0}; return true; }
+            active = true; activeKey = key;
+        }
+        while (currentFrame(pl) < qEnd && !s.simDied && !s.simDone) {
+            if (timeUp()) { yielded = true; return false; }
+            if (!stepOne()) { s.simDied = true; s.simDeathFrac = 0; }
+        }
+        QRes r{!s.simDied, s.simDeathFrac, s.simGap};
+        active = false; memo[key] = r; edge(shift, r);
+        return r.ok;
     }
     // ---- sub-frame: same checkpoint, but physics at 240*M TPS so the click can sit at 1/M-frame positions
     bool stepHi(int M) {
@@ -553,12 +591,10 @@ struct GDBackend : Backend {
         s.hiStep++;
         return true;
     }
-    bool hiSurvives(size_t click, long off, int M, double& deathFrac) {
+    bool beginHi(size_t click, long off, int M) {
         size_t ii = s.clickInput[click]; int cf = (int)s.macro.inputs[ii].frame;
-        int startMin = std::max(0, cf - 2);
-        const Ckpt* ck = nullptr;
-        for (auto& c : ckpts) { if (c.frame <= startMin) ck = &c; else break; }
-        if (!ck) return true;
+        const Ckpt* ck = pickCkpt(std::max(0, cf - 2));
+        if (!ck) return false;
         s.run = s.macro.inputs;
         for (auto& r : s.run) r.frame *= M;
         s.run[ii].frame = (uint32_t)std::max<long>(0, (long)cf * M + off);
@@ -569,11 +605,26 @@ struct GDBackend : Backend {
         s.next = 0;
         while (s.next < s.run.size() && (long)s.run[s.next].frame < s.hiStep) s.next++;
         s.simDied = false; s.simDone = false; s.simDeathFrac = 0; s.simGap = 0;
-        long end = (long)(cf + std::min(horizon, 24)) * M;
-        while (s.hiStep < end && !s.simDied && !s.simDone) stepHi(M);
+        qEndHi = (long)(cf + std::min(horizon, 24)) * M;
+        return true;
+    }
+    bool hiSurvives(size_t click, long off, int M, double& deathFrac) {
+        deathFrac = 0;
+        if (yielded) return false;
+        Key key{1, click, off, M};
+        if (auto it = memo.find(key); it != memo.end()) { deathFrac = it->second.frac; return it->second.ok; }
+        if (!active || activeKey != key) {
+            if (!beginHi(click, off, M)) { memo[key] = {true, 0, 0}; return true; }
+            active = true; activeKey = key;
+        }
+        while (s.hiStep < qEndHi && !s.simDied && !s.simDone) {
+            if (timeUp()) { yielded = true; return false; }
+            stepHi(M);
+        }
         s.hiMode = false; s.hiMul = 1;
-        deathFrac = s.simDeathFrac;
-        return !s.simDied;
+        QRes r{!s.simDied, s.simDeathFrac, 0};
+        active = false; memo[key] = r; deathFrac = r.frac;
+        return r.ok;
     }
     bool refineSub(size_t click, double& fe, double& fl) override {
         const int M = 64; double d = 0;
@@ -601,10 +652,13 @@ struct Driver : CCNode {
     float settle = 0.f;                       // seconds the level is left alone after a (re)start, so nothing stale can interfere
     int restarts = 0;                         // automatic restarts after a death in the very first frames
     int stage = 0;                            // 0 = first pause, 1 = running
+    Ref<CCNode> hidden;                       // object layer hidden during the analysis (the re-simulation is not shown)
+    void unhide() { if (hidden) { hidden->setVisible(true); hidden = nullptr; } }
     std::string noclipNote;                   // set when the recorded run touched hazards (noclip macro)
 
     static Driver* create(PlayLayer* p) { auto r = new Driver(p); r->autorelease(); return r; }
     ~Driver() override {                      // level closed in the middle of an analysis: never leave the game in "simulating" mode
+        unhide();
         if (be) { for (auto& c : be->ckpts) c.obj->release(); be->ckpts.clear(); }
         if (s.simulating) { s.simulating = false; s.baseRecording = false; s.hiMode = false; s.hiMul = 1; s.simDied = false; if (s.phase == Phase::Recording || s.phase == Phase::Scanning) s.phase = Phase::Idle; }
     }
@@ -624,6 +678,7 @@ struct Driver : CCNode {
         s.simulating = true; s.simDied = false; s.simDone = false; s.simHazard = -1;
         // 1) mute the real game, 2) let any pending respawn / resume of the live run fire and die out, 3) restart cleanly
         restartLevel(pl);
+        if (pl->m_objectLayer) { hidden = pl->m_objectLayer; hidden->setVisible(false); }
         settle = 1.2f; restarts = 0; stage = 0;
         s.phase = Phase::Recording; s.status = "Preparing the level...";
         if (s.hud) s.hud->setStatus("XFC: " + s.status, {140, 220, 255});
@@ -654,6 +709,7 @@ struct Driver : CCNode {
         if (p == Phase::Done) { s.summary = summarize(s.windows); s.buildInputClick(); s.saveCache(); }
         else { s.windows.clear(); s.clickInput.clear(); s.inputClick.clear(); }
         s.hiMode = false; s.hiMul = 1;
+        unhide();
         restartLevel(pl);
         if (s.hud) s.hud->setStatus("XFC: " + msg, p == Phase::Done ? ccColor3B{90, 255, 130} : ccColor3B{255, 90, 100}, p == Phase::Done ? 4.f : 12.f);
         this->removeFromParent();
@@ -669,9 +725,9 @@ struct Driver : CCNode {
             s.status = "Phase 1/2: recording checkpoints...";
         }
         if (s.hud && (++tickCount % 6) == 0)
-            s.hud->setStatus(fmt::format("XFC analysing {:.0f}%  -  {}", s.progress * 100.f, recording ? "recording" : "measuring clicks"), {140, 220, 255});
+            s.hud->setStatus(fmt::format("XFC analysing {:.0f}%  -  {} {}/{}", s.progress * 100.f, recording ? "recording" : "measuring click", (int)clickIdx + 1, (int)s.clickInput.size()), {140, 220, 255});
         auto t0 = std::chrono::steady_clock::now();
-        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(5)) {      // small slice: the game keeps its frame rate while analysing
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(8)) {      // small slice: the game keeps its frame rate while analysing
             if (recording) {
                 int f = currentFrame(pl);
                 if (f % 120 == 0 && (be->ckpts.empty() || be->ckpts.back().frame != f)) {
@@ -693,7 +749,10 @@ struct Driver : CCNode {
                 }
             } else {
                 if (clickIdx >= s.clickInput.size()) return finish(Phase::Done, fmt::format("Done - {} clicks analysed", s.windows.size()) + (noclipNote.empty() ? std::string() : "  [" + noclipNote + "]"));
-                s.windows.push_back(analyzeClick(*be, clickIdx, maxShift));
+                be->deadline = t0 + std::chrono::milliseconds(8);
+                auto w = analyzeClick(*be, clickIdx, maxShift);
+                if (be->yielded) { be->yielded = false; break; }      // slice over: continue next frame, nothing blocks
+                s.windows.push_back(w); be->memo.clear();
                 clickIdx++;
                 s.progress = 0.5f + 0.5f * clickIdx / s.clickInput.size();
             }
