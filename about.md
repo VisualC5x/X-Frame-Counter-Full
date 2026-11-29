@@ -4,6 +4,8 @@
 <cb>The exact click window of every click in a .gdr macro.</c>
 GD 2.2074  -  240 TPS  -  Windows
 
+<cr>Noclip: UNSUPPORTED</c> - macros recorded with <cr>noclip</c> or a <cr>noclip bot</c> cannot be analysed by XFC (the run never dies, so there is no real window to measure).
+
 ---
 
 ## <co>What it does</c>

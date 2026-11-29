@@ -11,7 +11,7 @@
   "developers": [
     "LNTB017"
   ],
-  "description": "Exact click windows (in frames) for .gdr macros: counter rows 0-1 ... 15-20, coloured circles on every click, sounds, auto-open level.",
+  "description": "Exact click windows (in frames) for .gdr macros: counter rows 1 ... 13-15, hollow coloured circles on clicks, sounds, auto-open level. NOCLIP UNSUPPORTED: macros recorded with noclip / a noclip bot cannot be analysed by XFC.",
   "tags": [
     "utility"
   ],
