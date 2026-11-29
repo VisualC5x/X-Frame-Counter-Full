@@ -1,6 +1,6 @@
-# Geode mod build for Geometry Dash 2.2074 (Geode SDK v4.10.0)
+# Geode mod build for Geometry Dash 2.2074 (Geode SDK v4.10.0): Windows (Win64) + Android 64-bit
 # Place this file at: .github/workflows/build.yml  (in the repository root)
-name: Build Geode Mod
+name: Build XFC
 
 on:
   push:
@@ -22,12 +22,10 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: mod.json and CMakeLists.txt must agree
+      - name: Read the version (mod.json is the only place it lives)
         id: ver
         run: |
           v=$(python3 -c "import json;print(json.load(open('mod.json'))['version'])")
-          c=$(sed -n 's/.*project([A-Za-z0-9_]* VERSION \([0-9.]*\)).*/\1/p' CMakeLists.txt | head -1)
-          if [ "v$c" != "$v" ]; then echo "Version mismatch: mod.json=$v CMakeLists.txt=v$c"; exit 1; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
   build:
@@ -35,15 +33,12 @@ jobs:
     needs: check
     runs-on: ${{ matrix.config.os }}
     timeout-minutes: 60
-    continue-on-error: ${{ matrix.config.optional }}
     strategy:
       fail-fast: false
       matrix:
         config:
-          - { name: Windows,   os: windows-latest, target: Win64,     optional: false }
-          - { name: Android32, os: ubuntu-latest,  target: Android32, optional: false }
-          - { name: Android64, os: ubuntu-latest,  target: Android64, optional: false }
-          - { name: iOS,       os: macos-latest,   target: iOS,       optional: true }
+          - { name: Windows,   os: windows-latest, target: Win64 }
+          - { name: Android64, os: ubuntu-latest,  target: Android64 }
     steps:
       - uses: actions/checkout@v4
       - name: Build with Geode
@@ -57,17 +52,21 @@ jobs:
           build-config: Release
 
   package:
-    name: Package all platforms
+    name: Package Windows + Android64
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [check, build]
-    if: ${{ !cancelled() && needs.build.result != 'failure' }}
     steps:
       - uses: geode-sdk/build-geode-mod/combine@main
         id: combine
+      - name: A .geode must exist
+        shell: bash
+        run: |
+          ls -la "${{ steps.combine.outputs.build-output }}"
+          test -n "$(find "${{ steps.combine.outputs.build-output }}" -name '*.geode' | head -1)"
       - uses: actions/upload-artifact@v4
         with:
-          name: XFC-${{ needs.check.outputs.version }}-all-platforms
+          name: XFC-${{ needs.check.outputs.version }}-Windows-Android64
           path: ${{ steps.combine.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 14
