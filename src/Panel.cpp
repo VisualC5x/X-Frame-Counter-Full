@@ -285,7 +285,7 @@ protected:
         } else it->second->setString(std::to_string(optI(key)).c_str());
         it->second->limitLabelWidth(44.f, 0.4f, 0.1f);
     }
-    void hudRefresh() { if (auto h = State::get().hud) { h->setVisible(optB("show-hud")); h->relayout(); } }
+    void hudRefresh() { cfg().refresh(); if (auto h = State::get().hud) { h->setVisible(optB("show-hud")); h->relayout(); } }
 
     // ---------------------------------------------------------------- setup
     bool setup() override {
@@ -498,6 +498,7 @@ protected:
     void buildSettings() {
         makePage(6, m_tabs[6]); auto& p = m_pages[6];
         section(p, "ANALYSIS");
+        addToggle(p, "noclip-support", "Noclip macro support");
         addStep(p, "max-shift", "Max window searched (f)");
         addStep(p, "horizon", "Survive-check length (f)");
         section(p, "SOUND");

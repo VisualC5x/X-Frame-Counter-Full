@@ -6,12 +6,16 @@
 #include <cstring>
 #include <string_view>
 #include <functional>
+#include <set>
+#include <array>
+#include <vector>
 
 using namespace geode::prelude;
 
 namespace xfc {
 
-inline constexpr float kStep = 1.f / 240.f;
+inline constexpr float kStep = 1.f / 240.f;   // kept for compatibility; the analyser steps at 1 / macroTps()
+
 
 // Theme: blue / black
 inline constexpr ccColor3B kAccent{0, 170, 255};
@@ -27,12 +31,31 @@ inline constexpr SetDef kSetDefs[] = {
     {"show-hud", 1}, {"show-tiers", 1}, {"show-ms", 1}, {"hud-scale", 1.0}, {"show-rings", 1}, {"ring-label", 1},
     {"ring-scale", 1.0}, {"ring-time", 1.5}, {"tps-enabled", 0}, {"tps", 240}, {"fps-enabled", 0}, {"fps", 60},
     {"link-xdbot", 1}, {"max-shift", 30}, {"horizon", 600}, {"show-frame", 1}, {"keep-last-window", 1},
-    {"tier-sounds", 1}, {"sound-volume", 0.6}, };
+    {"tier-sounds", 1}, {"sound-volume", 0.6}, {"noclip-support", 1}, };
 inline double setDef(std::string_view k) { for (auto& d : kSetDefs) if (k == d.k) return d.v; return 0; }
 }
 inline bool optB(std::string_view k) { auto m = Mod::get(); return m->hasSetting(k) ? m->getSettingValue<bool>(k) : detail::setDef(k) != 0; }
 inline double optD(std::string_view k) { auto m = Mod::get(); return m->hasSetting(k) ? m->getSettingValue<double>(k) : detail::setDef(k); }
-inline int64_t optI(std::string_view k) { auto m = Mod::get(); return m->hasSetting(k) ? m->getSettingValue<int64_t>(k) : (int64_t)detail::setDef(k); }   // built-in GD font: always present, works on Android
+inline int64_t optI(std::string_view k) { auto m = Mod::get(); return m->hasSetting(k) ? m->getSettingValue<int64_t>(k) : (int64_t)detail::setDef(k); }
+
+// Hot-path settings cache. The game calls our hooks many times per frame (every physics step), so they never touch the
+// settings map: they read this plain struct. It is refreshed when a level starts, when the menu changes something and
+// at most once per ~0.5 s of game time (cfg() below), so a changed setting still applies by itself.
+struct Cfg {
+    bool tpsOn = false, fpsOn = false, linkXd = true, rings = true, noclip = true;
+    int64_t tps = 240;
+    bool xdLoaded = false;
+    int tick = 0;
+    void refresh() {
+        tpsOn = optB("tps-enabled"); fpsOn = optB("fps-enabled"); linkXd = optB("link-xdbot");
+        rings = optB("show-rings"); noclip = optB("noclip-support");
+        tps = optI("tps");
+        xdLoaded = Loader::get()->getLoadedMod("zilko.xdbot") != nullptr;
+        tick = 0;
+    }
+};
+inline Cfg& cfg() { static Cfg c; return c; }
+inline Cfg& cfgFast() { auto& c = cfg(); if (++c.tick >= 120) c.refresh(); return c; }
 ccColor3B tierColor(int tier);
 
 class Hud : public CCNode {
@@ -41,7 +64,7 @@ public:
     ~Hud() override;
     bool init() override;
     void relayout();                 // apply corner + scale settings
-    void setFrame(int frame);
+    void setFrame(int frame, float dt = 0.f);
     void setStatus(const std::string& text, ccColor3B col, float showSeconds = 0.f);   // analysis progress / errors, top-left
     void onClick(int tier, double frames, double ms, bool sub, double gap);   // pulse + counters
     void resetCounts();
@@ -49,6 +72,7 @@ private:
     CCLabelBMFont* m_frame = nullptr;
     CCLabelBMFont* m_info = nullptr;
     CCLabelBMFont* m_stat = nullptr;
+    int m_shownFrame = -1; float m_frameAcc = 0.f;      // frame label is rebuilt only when it changed and at most ~30x per second
     std::array<CCLabelBMFont*, kTierCount> m_rows{};      // tier name (left, fixed x)
     std::array<CCLabelBMFont*, kTierCount> m_nums{};      // tier count (right, fixed x) - separate so numbers never shift
     std::array<int, kTierCount> m_counts{};
@@ -69,6 +93,8 @@ struct State {
     std::string macroName, macroPath;
     std::vector<Window> windows;        // one per P1/P2 "down" input, in macro order
     std::vector<size_t> clickInput;     // windows[i] belongs to macro.inputs[clickInput[i]]
+    std::vector<int> inputClick;        // macro.inputs[j] -> window index (or -1): O(1) lookup while playing
+    void buildInputClick() { inputClick.assign(macro.inputs.size(), -1); for (size_t i = 0; i < clickInput.size(); i++) if (clickInput[i] < inputClick.size()) inputClick[clickInput[i]] = (int)i; }
     Summary summary;
 
     bool playing = false;
@@ -90,6 +116,11 @@ struct State {
     bool simDied = false;
     bool simDone = false;               // the simulated run reached the end of the level (counts as "survived")
     bool stepping = false;              // true only while the analyser itself steps the level (the game's own updates are muted meanwhile)
+    // noclip support: every hazard the RECORDED run touched (a noclip macro touches plenty) is whitelisted. A moved click
+    // only "fails" if it touches a hazard the recorded run did not touch.
+    bool baseRecording = false;         // phase 1 of the analysis: contacts are collected instead of being fatal
+    std::set<uint64_t> baseHazards;
+    int  baseContacts = 0, baseFirstFrame = -1;
     int  simHazard = -1;                // object id of the hazard that ended the last simulated run (diagnostics)
     double simDieX = 0.0, simDieY = 0.0;
     double simDeathFrac = 0.0;
@@ -122,6 +153,7 @@ struct State {
 
 int currentFrame(GJBaseGameLayer* gl);
 double activeTps();                     // TPS the physics should run at right now
+double macroTps();                      // TPS the loaded macro was recorded at (240 when unknown)
 void applyFps();                        // apply the custom FPS setting
 inline constexpr int kTpsPresets[] = {30, 60, 120, 240, 360, 480, 720, 960, 1200, 2400, 4800};
 inline constexpr int kFpsPresets[] = {30, 60, 90, 120, 144, 165, 240, 360, 480, 1000};

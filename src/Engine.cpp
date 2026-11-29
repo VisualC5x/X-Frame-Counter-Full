@@ -14,8 +14,6 @@ namespace xfc {
 // input, +1 per 1/240 s step, 0 on a fresh attempt, saved/restored with every checkpoint, unaffected by timewarp / TPS.
 int currentFrame(GJBaseGameLayer* gl) { return gl ? gl->m_gameState.m_currentProgress : 0; }
 
-static bool opt(const char* k) { return optB(k); }
-
 // Runs a callback once, a moment later, on the running scene (used to start things after the pause menu closed / a level loaded).
 namespace {
 struct Later : CCNode {
@@ -39,14 +37,23 @@ bool resumeIfPaused(PlayLayer* pl) {
 }
 }
 
+// TPS the loaded macro was recorded at: frames in the .gdr are physics steps of THAT rate, so the analyser and the
+// playback must step at the same rate (a 480 TPS macro stepped at 240 TPS would be measured completely wrong).
+double macroTps() {
+    double f = (double)State::get().macro.fps;
+    return (f >= 30.0 && f <= 4800.0) ? f : 240.0;
+}
+
 double activeTps() {
     auto& s = State::get();
-    if (s.simulating) return 240.0 * (s.hiMode ? s.hiMul : 1);
-    return opt("tps-enabled") ? (double)optI("tps") : 240.0;
+    if (s.simulating) return macroTps() * (s.hiMode ? s.hiMul : 1);
+    if (s.playing) return macroTps();
+    auto& c = cfgFast();
+    return c.tpsOn ? (double)c.tps : 240.0;
 }
 
 void applyFps() {
-    if (!opt("fps-enabled")) return;
+    if (!optB("fps-enabled")) return;
     double fps = (double)optI("fps");
     CCDirector::get()->setAnimationInterval(1.0 / fps);
 }
@@ -157,7 +164,7 @@ bool State::ensureMacro() {
     return false;
 }
 
-void State::clearResults() { windows.clear(); clickInput.clear(); summary = {}; phase = Phase::Idle; progress = 0; }
+void State::clearResults() { windows.clear(); clickInput.clear(); inputClick.clear(); summary = {}; phase = Phase::Idle; progress = 0; }
 
 bool State::loadMacro(const std::filesystem::path& p) {
     stopPlayback(); clearResults();
@@ -173,7 +180,7 @@ bool State::loadMacro(const std::filesystem::path& p) {
     Mod::get()->setSavedValue<std::string>("last-macro", macroPath);
 
     // No made-up windows: click windows come only from the real physics analysis (or its cache).
-    windows.clear(); clickInput.clear(); summary = {}; phase = Phase::Idle; progress = 0;
+    windows.clear(); clickInput.clear(); inputClick.clear(); summary = {}; phase = Phase::Idle; progress = 0;
     status = fmt::format("{}  |  {} inputs  |  not analysed yet", macroName, macro.inputs.size());
     if (macro.fps > 1 && std::abs(macro.fps - 240.0) > 0.5)
         status += fmt::format("  (fps {:.0f})", macro.fps);
@@ -190,7 +197,7 @@ bool State::loadMacro(const std::filesystem::path& p) {
 std::filesystem::path State::cachePath() const {
     auto d = Mod::get()->getSaveDir() / "cache";
     std::error_code ec; std::filesystem::create_directories(d, ec);
-    return d / fmt::format("{}_{}_v4.xfc", macroName, macro.inputs.size());
+    return d / fmt::format("{}_{}_v5.xfc", macroName, macro.inputs.size());
 }
 
 void State::saveCache() {
@@ -212,12 +219,17 @@ bool State::loadCache() {
         clickInput.push_back(idx); windows.push_back(w);
     }
     summary = summarize(windows); phase = windows.empty() ? Phase::Idle : Phase::Done;
+    buildInputClick();
     return !windows.empty();
 }
+
+namespace { void clearHeld(GJBaseGameLayer* gl); }   // defined with the input injection below
 
 static void restartLevel(PlayLayer* pl) {
     // a macro always starts at the very beginning - not at a practice checkpoint
     if (pl->m_levelSettings->m_platformerMode || pl->m_isPracticeMode) pl->resetLevelFromStart(); else pl->resetLevel();
+    auto& s = State::get();
+    if (s.playing || s.simulating) clearHeld(pl);
 }
 
 void State::startPlayback() {
@@ -253,10 +265,35 @@ void State::announce(size_t ordinal) {
     double gap = std::min(w.gapEarly > 0 ? w.gapEarly : 1e9, w.gapLate > 0 ? w.gapLate : 1e9);
     playTierSound(w.tier);
     if (hud) hud->onClick(w.tier, w.frames, w.ms(macro.fps), sub, gap > 1e8 ? -1 : gap);
-    if (opt("show-rings")) if (auto pl = PlayLayer::get()) {
+    if (cfg().rings) if (auto pl = PlayLayer::get()) {
         auto& in = macro.inputs[clickInput[ordinal]];
         spawnRing(pl, (int)in.frame, true, in.player2, &w, macro.fps);
     }
+}
+
+// ---------------------------------------------------------------- input injection
+// A click can be silently ignored by the game when it still believes the button is held (state left over from the previous
+// attempt, from a checkpoint, or from the player's own finger on the screen). That is exactly how "the macro clicks here but
+// the click does not happen" arises, and every later window measured after such a lost click is wrong.
+// So: (1) every run starts from a clean "nothing held" state, (2) the player's real touches are dropped while XFC drives
+// the level, (3) a press that meets a still-held button is preceded by a release, so it always registers.
+namespace {
+void clearHeld(GJBaseGameLayer* gl) {
+    if (!gl) return;
+    gl->m_queuedButtons.clear();
+    for (PlayerObject* p : {gl->m_player1, gl->m_player2}) {
+        if (!p) continue;
+        for (int b = 1; b <= 3; b++) p->m_holdingButtons[b] = false;
+    }
+}
+
+void injectInput(GJBaseGameLayer* gl, const Input& in) {
+    if (in.down && in.button >= 1 && in.button <= 3) {
+        PlayerObject* p = in.player2 ? gl->m_player2 : gl->m_player1;
+        if (p && p->m_holdingButtons[in.button]) gl->handleButton(false, in.button, !in.player2);
+    }
+    gl->handleButton(in.down, in.button, !in.player2);
+}
 }
 
 // ---------------------------------------------------------------- hooks
@@ -269,7 +306,7 @@ class $modify(XFCBase, GJBaseGameLayer) {
         // loop would run extra steps in between and the frame numbers / checkpoints would not match the macro)
         if (s.simulating && !s.stepping) { auto pl = PlayLayer::get(); if (pl && this == (GJBaseGameLayer*)pl) return; }
         double tps = activeTps();
-        if (tps == 240.0 || !PlayLayer::get() || s.simulating) return GJBaseGameLayer::update(dt);
+        if (tps == 240.0 || s.simulating || !PlayLayer::get()) return GJBaseGameLayer::update(dt);
         float newDt = (float)(1.0 / tps);
         float realDt = dt + m_fields->leftOver;
         if (realDt > dt && newDt < dt) realDt = dt;
@@ -297,6 +334,12 @@ class $modify(XFCBase, GJBaseGameLayer) {
 
     struct Fields { float leftOver = 0.f; };
 
+    void processQueuedButtons() {
+        auto& s = State::get();
+        if ((s.playing || s.simulating) && PlayLayer::get() && this == (GJBaseGameLayer*)PlayLayer::get()) m_queuedButtons.clear();   // the macro is the only input
+        GJBaseGameLayer::processQueuedButtons();
+    }
+
     void processCommands(float dt) {
         auto& s = State::get();
         auto pl = PlayLayer::get();
@@ -306,15 +349,12 @@ class $modify(XFCBase, GJBaseGameLayer) {
                 // own playback: inject inputs (same call xdBot makes) and announce clicks
                 while (s.next < s.run.size() && (int)s.run[s.next].frame <= f) {
                     auto& in = s.run[s.next];
-                    this->handleButton(in.down, in.button, !in.player2);
-                    if (in.down && !s.windows.empty()) {
-                        auto it = std::find(s.clickInput.begin(), s.clickInput.end(), s.next);
-                        if (it != s.clickInput.end()) s.announce(it - s.clickInput.begin());
-                    }
+                    injectInput(this, in);
+                    if (in.down && s.next < s.inputClick.size() && s.inputClick[s.next] >= 0) s.announce((size_t)s.inputClick[s.next]);
                     s.next++;
                 }
                 if (s.next >= s.run.size() && f > (int)s.run.back().frame + 240) s.playing = false;
-            } else if (opt("link-xdbot") && s.xdbotLoaded()) {
+            } else if (cfgFast().linkXd && cfg().xdLoaded) {
                 // xdBot (or you) drives the inputs: XFC just follows the frame counter and announces each analysed click
                 if (f < s.lastFrame || s.lastFrame < 0) { s.nextClick = 0; s.nextInput = 0; if (s.hud) s.hud->resetCounts(); clearRings(); }
                 while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame <= f) {
@@ -327,7 +367,7 @@ class $modify(XFCBase, GJBaseGameLayer) {
             long f = s.hiMode ? s.hiStep : currentFrame(this);
             while (s.next < s.run.size() && (long)s.run[s.next].frame <= f) {
                 auto& in = s.run[s.next++];
-                this->handleButton(in.down, in.button, !in.player2);
+                injectInput(this, in);
             }
         }
         GJBaseGameLayer::processCommands(dt);
@@ -335,14 +375,20 @@ class $modify(XFCBase, GJBaseGameLayer) {
 };
 
 class $modify(XFCPlay, PlayLayer) {
+    static void onModify(auto& self) {
+        // our destroyPlayer must see the hazard BEFORE any noclip mod swallows the call, otherwise the analyser would
+        // never notice a hazard touch while a noclip mod is on. Outside the analysis the original (and the chain) still runs.
+        (void)self.setHookPriority("PlayLayer::destroyPlayer", Priority::First);
+    }
     bool init(GJGameLevel* lvl, bool replay, bool dontCreate) {
         if (!PlayLayer::init(lvl, replay, dontCreate)) return false;
         auto& s = State::get();
         auto hud = Hud::create();
         if (this->m_uiLayer) this->m_uiLayer->addChild(hud, 9999); else this->addChild(hud, 9999);
         s.hud = hud; s.lastFrame = -1;
+        cfg().refresh();
         applyFps();
-        hud->setVisible(opt("show-hud"));
+        hud->setVisible(optB("show-hud"));
         return true;
     }
     void loadFromCheckpoint(CheckpointObject* c) {
@@ -359,18 +405,19 @@ class $modify(XFCPlay, PlayLayer) {
     void resetLevel() {
         PlayLayer::resetLevel();
         auto& s = State::get();
+        if (s.playing || s.simulating) clearHeld(this);        // a respawn never keeps a button "held" from the previous attempt
         clearRings();
         if (!s.simulating) { s.next = 0; s.nextClick = 0; s.nextInput = 0; s.lastFrame = -1; if (s.hud) s.hud->resetCounts(); }   // a death restarts the macro from its first input
     }
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         auto& s = State::get();
-        if (s.hud && !s.simulating) s.hud->setFrame(currentFrame(this));
+        if (s.hud && !s.simulating) s.hud->setFrame(currentFrame(this), dt);
     }
     void onQuit() {
         auto& s = State::get();
         s.hud = nullptr; s.playing = false; s.starting = false; s.pending = 0; s.playAfter = false;
-        s.simulating = false; s.hiMode = false; s.hiMul = 1; s.simDied = false; s.simDone = false;
+        s.simulating = false; s.hiMode = false; s.hiMul = 1; s.simDied = false; s.simDone = false; s.baseRecording = false;
         if (s.phase == Phase::Recording || s.phase == Phase::Scanning) s.phase = Phase::Idle;
         clearRings(); stopTierSounds();
         PlayLayer::onQuit();
@@ -379,9 +426,18 @@ class $modify(XFCPlay, PlayLayer) {
     void destroyPlayer(PlayerObject* p, GameObject* hazard) {
         auto& s = State::get();
         if (!s.simulating) { PlayLayer::destroyPlayer(p, hazard); return; }
-        if (s.simDied) return;
         // the first frames after a (re)spawn can report a stale contact with a spike at the spawn point: not a real death
         if (currentFrame(this) <= 2) return;
+        // noclip support: hazards the RECORDED run touched are never a death (a noclip macro touches many). Phase 1 of the
+        // analysis collects them; afterwards only a hazard the recorded run did NOT touch can end a moved-click run.
+        uint64_t key = ((uint64_t)(uintptr_t)hazard << 1) | (p && p == m_player2 ? 1u : 0u);
+        if (s.baseHazards.count(key)) return;
+        if (s.baseRecording) {
+            s.baseHazards.insert(key); s.baseContacts++;
+            if (s.baseFirstFrame < 0) { s.baseFirstFrame = currentFrame(this); s.simHazard = hazard ? (int)hazard->m_objectID : -1; s.simDieX = p ? p->getPositionX() : 0; s.simDieY = p ? p->getPositionY() : 0; }
+            return;
+        }
+        if (s.simDied) return;
         s.simDied = true;
         s.simDeathFrac = 0; s.simGap = 0;
         s.simHazard = hazard ? (int)hazard->m_objectID : -1;
@@ -422,7 +478,7 @@ struct GDBackend : Backend {
         s.simPrevX = pl->m_player1->getPositionX();
         for (int tries = 0; tries < 400; tries++) {          // the game swallows the first updates after a restart
             pl->m_extraDelta = 0;
-            pl->update(kStep + 1e-6f);
+            pl->update((float)(1.0 / macroTps()) + 1e-6f);
             if (currentFrame(pl) > f0 || s.simDied || s.simDone) return true;
         }
         return false;
@@ -493,7 +549,7 @@ struct GDBackend : Backend {
         StepScope scope(s);
         s.simPrevX = pl->m_player1->getPositionX();
         pl->m_extraDelta = 0;
-        pl->update((float)(1.0 / (240.0 * M)) + 1e-8f);
+        pl->update((float)(1.0 / (macroTps() * M)) + 1e-8f);
         s.hiStep++;
         return true;
     }
@@ -545,11 +601,12 @@ struct Driver : CCNode {
     float settle = 0.f;                       // seconds the level is left alone after a (re)start, so nothing stale can interfere
     int restarts = 0;                         // automatic restarts after a death in the very first frames
     int stage = 0;                            // 0 = first pause, 1 = running
+    std::string noclipNote;                   // set when the recorded run touched hazards (noclip macro)
 
     static Driver* create(PlayLayer* p) { auto r = new Driver(p); r->autorelease(); return r; }
     ~Driver() override {                      // level closed in the middle of an analysis: never leave the game in "simulating" mode
         if (be) { for (auto& c : be->ckpts) c.obj->release(); be->ckpts.clear(); }
-        if (s.simulating) { s.simulating = false; s.hiMode = false; s.hiMul = 1; s.simDied = false; if (s.phase == Phase::Recording || s.phase == Phase::Scanning) s.phase = Phase::Idle; }
+        if (s.simulating) { s.simulating = false; s.baseRecording = false; s.hiMode = false; s.hiMul = 1; s.simDied = false; if (s.phase == Phase::Recording || s.phase == Phase::Scanning) s.phase = Phase::Idle; }
     }
     Driver(PlayLayer* p) : s(State::get()), pl(p) { maxShift = (int)optI("max-shift"); }
 
@@ -562,6 +619,8 @@ struct Driver : CCNode {
         s.clickInput.clear(); s.windows.clear(); s.summary = {};
         for (size_t i = 0; i < s.macro.inputs.size(); i++) if (s.macro.inputs[i].down) s.clickInput.push_back(i);
         s.run = s.macro.inputs; s.next = 0;
+        cfg().refresh();
+        s.baseHazards.clear(); s.baseContacts = 0; s.baseFirstFrame = -1; s.baseRecording = cfg().noclip;
         s.simulating = true; s.simDied = false; s.simDone = false; s.simHazard = -1;
         // 1) mute the real game, 2) let any pending respawn / resume of the live run fire and die out, 3) restart cleanly
         restartLevel(pl);
@@ -575,6 +634,7 @@ struct Driver : CCNode {
         restartLevel(pl);
         s.simDied = false; s.simDone = false; s.simDeathFrac = 0; s.simGap = 0; s.simHazard = -1;
         s.next = 0; s.run = s.macro.inputs;
+        s.baseHazards.clear(); s.baseContacts = 0; s.baseFirstFrame = -1;
         for (auto& c : be->ckpts) c.obj->release();
         be->ckpts.clear();
         settle = wait;
@@ -583,16 +643,16 @@ struct Driver : CCNode {
     std::string deathText(int f) const {
         std::string where = fmt::format("frame {} (object {}, x {:.0f} y {:.0f})", f, s.simHazard, s.simDieX, s.simDieY);
         if (f <= 3) return "The level would not start cleanly (" + where + ") - close the level, open it again and press the button once more";
-        return "The macro dies at " + where + " in XFC's re-simulation - wrong level / different game version / macro not recorded at 240 TPS";
+        return "The macro dies at " + where + " in XFC's re-simulation - wrong level / different game version / wrong macro TPS (noclip macros: enable 'Noclip macro support' in the settings)";
     }
 
     void finish(Phase p, const std::string& msg) {
-        s.simulating = false; s.phase = p; s.status = msg;
+        s.simulating = false; s.baseRecording = false; s.phase = p; s.status = msg;
         for (auto& c : be->ckpts) c.obj->release();
         be->ckpts.clear();
         this->unschedule(schedule_selector(Driver::tick));
-        if (p == Phase::Done) { s.summary = summarize(s.windows); s.saveCache(); }
-        else { s.windows.clear(); s.clickInput.clear(); }
+        if (p == Phase::Done) { s.summary = summarize(s.windows); s.buildInputClick(); s.saveCache(); }
+        else { s.windows.clear(); s.clickInput.clear(); s.inputClick.clear(); }
         s.hiMode = false; s.hiMul = 1;
         restartLevel(pl);
         if (s.hud) s.hud->setStatus("XFC: " + msg, p == Phase::Done ? ccColor3B{90, 255, 130} : ccColor3B{255, 90, 100}, p == Phase::Done ? 4.f : 12.f);
@@ -611,7 +671,7 @@ struct Driver : CCNode {
         if (s.hud && (++tickCount % 6) == 0)
             s.hud->setStatus(fmt::format("XFC analysing {:.0f}%  -  {}", s.progress * 100.f, recording ? "recording" : "measuring clicks"), {140, 220, 255});
         auto t0 = std::chrono::steady_clock::now();
-        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(10)) {
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(5)) {      // small slice: the game keeps its frame rate while analysing
             if (recording) {
                 int f = currentFrame(pl);
                 if (f % 120 == 0 && (be->ckpts.empty() || be->ckpts.back().frame != f)) {
@@ -621,9 +681,18 @@ struct Driver : CCNode {
                 if (s.simDied && f <= 3 && restarts < 5) { restarts++; cleanRestart(0.3f); return; }   // died while the level was still starting: try again
                 if (s.simDied) return finish(Phase::Failed, deathText(f));
                 s.progress = 0.5f * f / std::max<int>(1, s.macro.inputs.back().frame);
-                if (s.simDone || f >= (int)s.macro.inputs.back().frame) { recording = false; s.simDone = false; s.status = "Phase 2/2: measuring click windows..."; break; }
+                if (s.simDone || f >= (int)s.macro.inputs.back().frame) {
+                    recording = false; s.simDone = false; s.baseRecording = false;
+                    s.status = "Phase 2/2: measuring click windows...";
+                    if (s.baseContacts > 0) {
+                        noclipNote = fmt::format("noclip macro: {} hazard touches of the recorded run ignored", (int)s.baseHazards.size());
+                        log::info("XFC: {} (first at frame {}, object {}, x {:.0f} y {:.0f})", noclipNote, s.baseFirstFrame, s.simHazard, s.simDieX, s.simDieY);
+                        s.status += "  (" + noclipNote + ")";
+                    }
+                    break;
+                }
             } else {
-                if (clickIdx >= s.clickInput.size()) return finish(Phase::Done, fmt::format("Done - {} clicks analysed", s.windows.size()));
+                if (clickIdx >= s.clickInput.size()) return finish(Phase::Done, fmt::format("Done - {} clicks analysed", s.windows.size()) + (noclipNote.empty() ? std::string() : "  [" + noclipNote + "]"));
                 s.windows.push_back(analyzeClick(*be, clickIdx, maxShift));
                 clickIdx++;
                 s.progress = 0.5f + 0.5f * clickIdx / s.clickInput.size();

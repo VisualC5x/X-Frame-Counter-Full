@@ -96,7 +96,15 @@ void Hud::resetCounts() {
     for (size_t i = 0; i < kTierCount; i++) m_nums[i]->setString("0");
 }
 
-void Hud::setFrame(int f) { m_frame->setString(fmt::format("F {}", f).c_str()); }
+void Hud::setFrame(int f, float dt) {
+    // rebuilding a CCLabelBMFont costs real time: only when the number changed, only if visible, at most ~30x per second
+    if (!m_frame || !m_frame->isVisible() || !this->isVisible()) return;
+    m_frameAcc += dt;
+    if (f == m_shownFrame) return;
+    if (f > m_shownFrame && m_shownFrame >= 0 && m_frameAcc < 1.f / 30.f) return;
+    m_frameAcc = 0.f; m_shownFrame = f;
+    m_frame->setString(fmt::format("F {}", f).c_str());
+}
 
 void Hud::onClick(int tier, double frames, double ms, bool sub, double gap) {
     tier = std::clamp(tier, 0, (int)kTierCount - 1);
@@ -141,10 +149,11 @@ void spawnRing(PlayLayer* pl, int frame, bool down, bool player2, const Window* 
     node->setPosition(who->getPosition());
     pl->m_objectLayer->addChild(node, 2000);
     std::erase_if(g_rings, [](auto& r) { return !r || !r->getParent(); });
+    while (g_rings.size() >= 48) { if (g_rings.front() && g_rings.front()->getParent()) g_rings.front()->removeFromParent(); g_rings.erase(g_rings.begin()); }   // never more than 48 rings alive
     g_rings.push_back(node);
 
     // measured from the reference picture: outer radius 10.5, ring 4.5 thick, 1px dark outline outside and inside
-    const int N = 72; const float R = 10.5f * sc, T = 4.5f * sc, O = 0.9f * sc;
+    const int N = 40; const float R = 10.5f * sc, T = 4.5f * sc, O = 0.9f * sc;
     auto circle = [&](CCDrawNode* d, float r, float bw, ccColor4F c) {
         CCPoint p[N]; for (int i = 0; i < N; i++) p[i] = ccp(r * std::cos(i * 6.2831853f / N), r * std::sin(i * 6.2831853f / N));
         d->drawPolygon(p, N, {0, 0, 0, 0.f}, bw, c);
@@ -156,18 +165,16 @@ void spawnRing(PlayLayer* pl, int frame, bool down, bool player2, const Window* 
     node->addChild(draw);
 
     if (optB("ring-label")) {
-        auto label = [&](const std::string& t, float scale, CCPoint pos, ccColor3B c, float ol) {
-            for (auto d : {ccp(ol, 0), ccp(-ol, 0), ccp(0, ol), ccp(0, -ol), ccp(ol, ol), ccp(-ol, -ol), ccp(ol, -ol), ccp(-ol, ol)}) {
-                auto sh = CCLabelBMFont::create(t.c_str(), font()); sh->setScale(scale); sh->setColor({0, 0, 0}); sh->setPosition(pos + d); node->addChild(sh);
-            }
+        // GD's bigFont glyphs have a baked dark outline, so ONE label per text is enough (was 9 per text)
+        auto label = [&](const std::string& t, float scale, CCPoint pos, ccColor3B c) {
             auto l = CCLabelBMFont::create(t.c_str(), font()); l->setScale(scale); l->setColor(c); l->setPosition(pos); node->addChild(l);
         };
-        label(fmtFrames(*w), 0.29f * sc, {0, R + 11.5f * sc}, c3, 0.8f * sc);
-        if (optB("show-ms")) { double ms = w->ms(fps > 1 ? fps : 240.0); label(ms < 10 ? fmt::format("{:.1f}ms", ms) : fmt::format("{:.0f}ms", ms), 0.15f * sc, {0, R + 4.f * sc}, {235, 235, 235}, 0.5f * sc); }
+        label(fmtFrames(*w), 0.29f * sc, {0, R + 11.5f * sc}, c3);
+        if (optB("show-ms")) { double ms = w->ms(fps > 1 ? fps : 240.0); label(ms < 10 ? fmt::format("{:.1f}ms", ms) : fmt::format("{:.0f}ms", ms), 0.15f * sc, {0, R + 4.f * sc}, {235, 235, 235}); }
     }
     node->setScale(0.3f);
     node->runAction(CCEaseBackOut::create(CCScaleTo::create(0.15f, 1.f)));
-    if (life > 0) node->runAction(CCSequence::create(CCDelayTime::create((float)life), CCFadeOut::create(0.3f), CCRemoveSelf::create(), nullptr));
+    if (life > 0) node->runAction(CCSequence::create(CCDelayTime::create((float)life), CCScaleTo::create(0.2f, 0.f), CCRemoveSelf::create(), nullptr));
 }
 
 } // namespace xfc
