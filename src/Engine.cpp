@@ -380,6 +380,8 @@ class $modify(XFCPlay, PlayLayer) {
         auto& s = State::get();
         if (!s.simulating) { PlayLayer::destroyPlayer(p, hazard); return; }
         if (s.simDied) return;
+        // the first frames after a (re)spawn can report a stale contact with a spike at the spawn point: not a real death
+        if (currentFrame(this) <= 2) return;
         s.simDied = true;
         s.simDeathFrac = 0; s.simGap = 0;
         s.simHazard = hazard ? (int)hazard->m_objectID : -1;
