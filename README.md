@@ -1,9 +1,16 @@
-#  X FRAME COUNTER `v3.0.0`
+#  X FRAME COUNTER `v3.15.2`
 **by LNTB017** · Geode mod · GD 2.2074 · any macro TPS · Windows + Android 64
 
 > 🟥 1f · 🟧 2f · 🟨 3f · 🟩 4-5f · 🟦 6-8f · 🔵 9-15f · 🟣 16f+
 
-## Version v3.0.0
+## Version v3.15.2
+-  Fixed the freeze ("Not responding") during analysis: it now runs in small slices and shows `click N/M`
+-  The level is hidden while XFC re-simulates (no wrong-looking jumps)
+-  Lost clicks fixed: every press is verified and repeated if swallowed
+-  xdBot sync: no burst of old clicks after respawn
+-  Survive-check default 300 frames
+
+### v3.0.0
 -  Noclip macros are analysed too (setting: Noclip macro support)
 -  Clicks are never lost: every run starts with nothing held, real touches are ignored while XFC plays, a press on a still-held button is preceded by a release
 -  Analysis and playback run at the macro's own TPS

@@ -1,5 +1,5 @@
 # <cj>X FRAME COUNTER</c>
-<cy>by LNTB017</c>  -  <cg>v3.0.0</c>
+<cy>by LNTB017</c>  -  <cg>v3.15.2</c>
 
 <cb>The exact click window of every click in a .gdr macro.</c>
 GD 2.2074  -  any macro TPS  -  Windows + Android 64
@@ -7,6 +7,8 @@ GD 2.2074  -  any macro TPS  -  Windows + Android 64
 <cg>Noclip: SUPPORTED</c> - macros recorded with <cj>noclip</c> or a <cj>noclip bot</c> are analysed too. Every hazard the recorded run touched is ignored, all other clicks are measured exactly.
 
 ---
+
+<cg>v3.15.2</c>: analysis no longer freezes the game, clicks are never lost.
 
 ## <co>What it does</c>
 Every click is re-played <cj>earlier</c> and <cj>later</c>, frame by frame, until the attempt dies.
@@ -24,7 +26,7 @@ What is left is the <cg>real window in frames</c>, drawn as a <cr>s</c><co>o</c>
 4. Press <cg>ANALYZE</c>, when it ends the macro replays and every click gets its ring
 
 ## <co>Colour tiers</c>
-<cr>1f</c>   <co>2f</c>   <cy>3f</c>   <cg>4-5f</c>   <cj>6-8f</c>   <cb>9-15f</c>   <cp>16f+</c>
+<cr>1f</c>   <co>2f</c>   <cy>3f</c>   <cg>4-5f</c>   <cj>6-8f</c>   <cb>9-15f</c>   <cp>13-15f</c>
 
 ## <co>Why it is exact</c>
 - <cj>Press and release move together</c>, the hold length never changes

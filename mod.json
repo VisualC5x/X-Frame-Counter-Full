@@ -7,7 +7,7 @@
   },
   "id": "lntb017.xfc",
   "name": "X FRAME COUNTER",
-  "version": "v3.0.0",
+  "version": "v3.15.2",
   "developers": [
     "LNTB017"
   ],
@@ -115,7 +115,7 @@
     },
     "horizon": {
       "type": "int",
-      "default": 600,
+      "default": 300,
       "min": 60,
       "max": 6000,
       "name": "Survive-check length (frames)"

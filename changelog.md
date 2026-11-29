@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.15.2
+<cy>No more freeze, no more lost clicks</c>
+- <cr>Fixed the crash-like freeze</c> (game open but "Not responding") during ANALYZE: the re-simulation ran a whole click (dozens of 600-frame runs) in one go on the main thread. It is now cut into small slices (8 ms per frame), the game stays responsive and shows `click N/M`
+- <cj>No flashing jumps</c>: the level is hidden while XFC re-simulates, so you no longer see moved (wrong looking) clicks or the run looping
+- <cj>Lost clicks fixed</c>: every injected press is verified and repeated if the game swallowed it; a press and its release are never squeezed into the same physics step
+- <cj>xdBot sync</c>: following xdBot no longer fires all old clicks at once after a respawn / checkpoint
+- Survive-check default is now 300 frames (was 600): about twice as fast, adjustable in the settings
+- Version is 3.15.2 everywhere (mod.json is the only place). Versions 3.0.1 - 3.15.1 were never released
+
 ## v3.0.0
 <cy>Noclip support, zero lag, one version everywhere</c>
 - <cj>Noclip macros are analysed</c>: hazards the recorded run touched are whitelisted, every other click is still measured exactly (setting: Noclip macro support). Fixes "The level would not start cleanly (frame 2 ...)" on noclip macros
