@@ -1,10 +1,10 @@
 # <cj>X FRAME COUNTER</c>
-<cy>by LNTB017</c>  -  <cg>v2.7.0</c>
+<cy>by LNTB017</c>  -  <cg>v3.0.0</c>
 
 <cb>The exact click window of every click in a .gdr macro.</c>
-GD 2.2074  -  240 TPS  -  Windows
+GD 2.2074  -  any macro TPS  -  Windows + Android 64
 
-<cr>Noclip: UNSUPPORTED</c> - macros recorded with <cr>noclip</c> or a <cr>noclip bot</c> cannot be analysed by XFC (the run never dies, so there is no real window to measure).
+<cg>Noclip: SUPPORTED</c> - macros recorded with <cj>noclip</c> or a <cj>noclip bot</c> are analysed too. Every hazard the recorded run touched is ignored, all other clicks are measured exactly.
 
 ---
 
@@ -36,4 +36,4 @@ What is left is the <cg>real window in frames</c>, drawn as a <cr>s</c><co>o</c>
 Rings, labels, ms and the HUD can each be switched off. Ring size and lifetime, search distance and survive-check length are adjustable.
 
 ---
-<cy>Needs a 240 fps macro recorded for the level you are playing.</c>
+<cy>Needs a .gdr macro recorded for the level you are playing.</c>

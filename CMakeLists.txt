@@ -4,7 +4,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(XFrameCounter VERSION 2.9.7)
+# The ONE place the version lives is mod.json ("version"): CMake reads it from there.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/mod.json" XFC_MOD_JSON)
+string(JSON XFC_MOD_VERSION GET "${XFC_MOD_JSON}" version)
+string(REGEX REPLACE "^[vV]" "" XFC_MOD_VERSION "${XFC_MOD_VERSION}")
+string(REGEX REPLACE "[-+].*$" "" XFC_CMAKE_VERSION "${XFC_MOD_VERSION}")
+
+project(XFrameCounter VERSION ${XFC_CMAKE_VERSION})
 
 file(GLOB SOURCES CONFIGURE_DEPENDS src/*.cpp)
 add_library(${PROJECT_NAME} SHARED ${SOURCES})

@@ -1,5 +1,17 @@
 # Changelog
 
+## v3.0.0
+<cy>Noclip support, zero lag, one version everywhere</c>
+- <cj>Noclip macros are analysed</c>: hazards the recorded run touched are whitelisted, every other click is still measured exactly (setting: Noclip macro support). Fixes "The level would not start cleanly (frame 2 ...)" on noclip macros
+- <cj>Analysis at the macro's own TPS</c> (240, 360, 480 ... no longer forced to 240), playback also runs at the macro's TPS
+- <cj>Hazard detection first</c>: XFC sees a hazard touch before any noclip mod can swallow it, outside the analysis the noclip mod works normally
+- <cj>No lag</c>: settings are cached (no lookups per physics step), frame counter redraws only when it changed (max 30/s), 1 label per circle text instead of 9, at most 48 circles alive, O(1) click lookup, small analysis time slice
+- <cj>One version</c>: mod.json is the only place; CMake, the menu and the mod page read it. about.md and this changelog were corrected
+- Build: GitHub Actions workflow for <cy>Windows (Win64)</c> and <cy>Android 64-bit</c>
+- <cj>Lost clicks fixed</c>: the game ignores a press while it still thinks the button is held (left over from the last attempt / a checkpoint / your finger). Now every run starts with nothing held, real touches are dropped while XFC plays or analyses, and a press on a still-held button is preceded by a release. Windows measured after a lost click were wrong
+- <cj>Removed the stale src/main.cpp</c> (a second copy of the menu buttons; it also read a setting that does not exist)
+- Old cached analyses are discarded once (press ANALYZE again)
+
 ## v2.9.7
 - Menu: drag to scroll (arrows removed), real clipping, hidden tabs no longer steal taps (buttons always work)
 - Rings: hollow, thick, coloured, smaller; number of window frames (and ms) above; clicks only, no release rings

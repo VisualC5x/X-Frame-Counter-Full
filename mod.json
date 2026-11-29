@@ -7,11 +7,11 @@
   },
   "id": "lntb017.xfc",
   "name": "X FRAME COUNTER",
-  "version": "v2.9.7",
+  "version": "v3.0.0",
   "developers": [
     "LNTB017"
   ],
-  "description": "Exact click windows (in frames) for .gdr macros: counter rows 1 ... 13-15, hollow coloured circles on clicks, sounds, auto-open level. NOCLIP UNSUPPORTED: macros recorded with noclip / a noclip bot cannot be analysed by XFC.",
+  "description": "Exact click windows (in frames) for .gdr macros: counter rows 1 ... 13-15, hollow coloured circles on clicks, sounds, auto-open level. Works with noclip macros too. Zero idle overhead.",
   "tags": [
     "utility"
   ],
@@ -99,6 +99,12 @@
       "type": "bool",
       "default": true,
       "name": "Sync with xdBot playback"
+    },
+    "noclip-support": {
+      "type": "bool",
+      "default": true,
+      "name": "Noclip macro support",
+      "description": "Macros recorded with noclip / a noclip bot: hazards the recorded run touched are ignored, every other click is still measured exactly."
     },
     "max-shift": {
       "type": "int",
