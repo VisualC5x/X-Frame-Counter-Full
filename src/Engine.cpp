@@ -150,7 +150,46 @@ std::vector<std::filesystem::path> State::findMacros() {
         return x < y;
     });
     out.erase(std::unique(out.begin(), out.end(), [](auto& a, auto& b) { return a.filename() == b.filename(); }), out.end());
-    return out;
+    // recent macros first (most recently loaded = first), everything else keeps the alphabetical order
+    std::vector<std::filesystem::path> ordered;
+    for (auto& r : recents()) {
+        auto it = std::find_if(out.begin(), out.end(), [&](auto& a) { return a.string() == r; });
+        if (it == out.end()) continue;
+        ordered.push_back(*it); out.erase(it);
+    }
+    ordered.insert(ordered.end(), out.begin(), out.end());
+    return ordered;
+}
+
+std::vector<std::string> State::recents() const {
+    return Mod::get()->getSavedValue<std::vector<std::string>>("recent-macros", {});
+}
+void State::pushRecent(const std::string& path) {
+    if (path.empty()) return;
+    auto r = recents();
+    r.erase(std::remove(r.begin(), r.end(), path), r.end());
+    r.insert(r.begin(), path);
+    if (r.size() > 30) r.resize(30);
+    Mod::get()->setSavedValue<std::vector<std::string>>("recent-macros", r);
+}
+
+// A run captured from the real inputs becomes the macro (name "xdBot live run"): analysable / playable like any file.
+bool State::commitCapture(bool force) {
+    if (cap.empty()) { status = "Nothing captured yet - play the macro with xdBot first"; return false; }
+    if (!force && cap.size() < 2) return false;
+    std::vector<Input> in = cap;
+    std::stable_sort(in.begin(), in.end(), [](const Input& a, const Input& b) { return a.frame < b.frame; });
+    if (liveMacro && macro.inputs.size() == in.size()) {          // the same run again: keep the analysis it already has
+        bool same = true;
+        for (size_t i = 0; i < in.size() && same; i++) { auto& a = in[i]; auto& b = macro.inputs[i]; same = a.frame == b.frame && a.button == b.button && a.down == b.down && a.player2 == b.player2; }
+        if (same) return true;
+    }
+    stopPlayback(); clearResults();
+    Macro m; m.botName = "XFC live"; m.fps = macroTps(); m.inputs = std::move(in);
+    if (auto pl = PlayLayer::get()) if (pl->m_level) { m.levelId = pl->m_level->m_levelID.value(); m.levelName = std::string(pl->m_level->m_levelName.c_str()); }
+    macro = std::move(m); macroPath.clear(); macroName = "xdBot live run"; liveMacro = true;
+    status = fmt::format("Captured {} real inputs  |  not analysed yet - press ANALYZE", macro.inputs.size());
+    return true;
 }
 
 std::string State::lastMacro() const { return Mod::get()->getSavedValue<std::string>("last-macro", ""); }
@@ -179,7 +218,9 @@ bool State::loadMacro(const std::filesystem::path& p) {
     macro = std::move(m);
     macroPath = p.string();
     macroName = p.filename().string();
+    liveMacro = false;
     Mod::get()->setSavedValue<std::string>("last-macro", macroPath);
+    pushRecent(macroPath);                                    // the loaded macro is always the first one in the list
 
     // No made-up windows: click windows come only from the real physics analysis (or its cache).
     windows.clear(); clickInput.clear(); inputClick.clear(); summary = {}; phase = Phase::Idle; progress = 0;
@@ -199,7 +240,10 @@ bool State::loadMacro(const std::filesystem::path& p) {
 std::filesystem::path State::cachePath() const {
     auto d = Mod::get()->getSaveDir() / "cache";
     std::error_code ec; std::filesystem::create_directories(d, ec);
-    return d / fmt::format("{}_{}_v5.xfc", macroName, macro.inputs.size());
+    uint64_t h = 1469598103934665603ull;                       // content hash: an edited / different macro with the same name never reuses a stale cache
+    for (auto& in : macro.inputs) { h ^= ((uint64_t)in.frame << 3) ^ ((uint64_t)in.button << 1) ^ (in.down ? 1u : 0u) ^ (in.player2 ? 0x100u : 0u); h *= 1099511628211ull; }
+    std::string safe = macroName; for (auto& c : safe) if (!std::isalnum((unsigned char)c) && c != '.' && c != '-' && c != '_') c = '_';
+    return d / fmt::format("{}_{}_{:016x}_v6.xfc", safe, macro.inputs.size(), h);
 }
 
 void State::saveCache() {
@@ -244,6 +288,7 @@ void State::startPlayback() {
         auto pl = PlayLayer::get();
         if (!pl) return;
         s.run = s.macro.inputs; s.next = 0; s.nextClick = 0; s.playing = true;
+        s.runFix = s.macro.fixes; s.nextFix = 0; s.deaths = 0; s.resetAnnounced();
         if (s.hud) s.hud->resetCounts();
         clearRings();
         restartLevel(pl);
@@ -259,8 +304,11 @@ void State::startPlayback() {
 
 void State::stopPlayback() { if (playing) { playing = false; status = "Stopped"; } }
 
-void State::announce(size_t ordinal) {
+void State::announce(size_t ordinal, int realFrame) {
     if (ordinal >= windows.size()) return;
+    if (announced.size() != windows.size()) resetAnnounced();
+    if (announced[ordinal]) return;                  // every click is shown exactly once per attempt
+    announced[ordinal] = 1;
     auto& w = windows[ordinal];
     if (!w.relevant()) return;                       // free / empty click: no counter, no circle, no sound
     bool sub = w.early + w.late + 1 < 2;
@@ -269,8 +317,26 @@ void State::announce(size_t ordinal) {
     if (hud) hud->onClick(w.tier, w.frames, w.ms(macro.fps), sub, gap > 1e8 ? -1 : gap);
     if (cfg().rings) if (auto pl = PlayLayer::get()) {
         auto& in = macro.inputs[clickInput[ordinal]];
-        spawnRing(pl, (int)in.frame, true, in.player2, &w, macro.fps);
+        spawnRing(pl, realFrame >= 0 ? realFrame : (int)in.frame, true, in.player2, &w, macro.fps);
     }
+}
+
+// A press the game really received (xdBot's playback or ours). The frame-based announcer can drift by a frame or lose a click
+// (that was the "only the first click is shown" bug); this one matches the real press to the nearest analysed click of the
+// same button / player instead, so every click that is really played is shown, with the frame it really happened on.
+void State::onRealPress(int frame, int button, bool player2) {
+    if (windows.empty() || clickInput.size() != windows.size()) return;
+    if (announced.size() != windows.size()) resetAnnounced();
+    size_t best = windows.size(); int bestD = 1 << 30;
+    for (size_t k = 0; k < clickInput.size(); k++) {
+        if (announced[k]) continue;
+        auto& in = macro.inputs[clickInput[k]];
+        if (in.button != button || in.player2 != player2) continue;
+        int d = std::abs((int)in.frame - frame);
+        if (d <= 6 && d < bestD) { best = k; bestD = d; }
+        else if ((int)in.frame > frame + 6) break;
+    }
+    if (best < windows.size()) announce(best, frame);
 }
 
 // ---------------------------------------------------------------- input injection
@@ -305,9 +371,17 @@ void injectInput(GJBaseGameLayer* gl, const Input& in) {
 // Injects ONE frame-group of due inputs per physics step. If a step was ever missed, a press and its release are not
 // squeezed into the same step (that would cancel the click): the hold length is kept.
 template <class F> void injectDue(const std::vector<Input>& run, size_t& next, long f, F&& each) {
-    if (next >= run.size() || (long)run[next].frame > f) return;
-    uint32_t grp = run[next].frame;
-    while (next < run.size() && run[next].frame == grp) { each(run[next]); next++; }
+    // like xdBot: EVERY input that is due is applied now (a release and the next press 1 frame apart both land on time)
+    while (next < run.size() && (long)run[next].frame <= f) { each(run[next]); next++; }
+}
+// xdBot "Frame Fixes": positions forced on given frames (same rule as xdBot: a zero coordinate means "not recorded")
+void applyFixes(GJBaseGameLayer* gl, const std::vector<Fix>& fx, size_t& nf, long f) {
+    while (nf < fx.size() && f >= (long)fx[nf].frame) {
+        auto& x = fx[nf];
+        if (gl->m_player1 && x.p1x != 0.f && x.p1y != 0.f) gl->m_player1->setPosition({x.p1x, x.p1y});
+        if (gl->m_gameState.m_isDualMode && gl->m_player2 && x.p2x != 0.f && x.p2y != 0.f) gl->m_player2->setPosition({x.p2x, x.p2y});
+        nf++;
+    }
 }
 }
 
@@ -355,36 +429,58 @@ class $modify(XFCBase, GJBaseGameLayer) {
         GJBaseGameLayer::processQueuedButtons();
     }
 
+    // Inputs are injected AFTER the original processCommands and compared with the frame read AFTER it - exactly what xdBot's
+    // handlePlaying does. (Before: injected before the call with the pre-step frame, i.e. one physics step later than xdBot:
+    // "clicks late", every window shifted, and the re-simulation did not reproduce the recorded run.)
     void processCommands(float dt) {
         auto& s = State::get();
         auto pl = PlayLayer::get();
-        if (pl && this == (GJBaseGameLayer*)pl && !s.simulating && (s.playing || !s.windows.empty())) {
-            int f = currentFrame(this);
-            if (s.playing) {
-                // own playback: inject inputs (same call xdBot makes) and announce clicks
-                for (size_t k = s.next; k < s.run.size() && (long)s.run[k].frame <= f && s.run[k].frame == s.run[s.next].frame; k++) {
-                    auto& in = s.run[k];
-                    if (in.down && k < s.inputClick.size() && s.inputClick[k] >= 0) s.announce((size_t)s.inputClick[k]);
-                }
-                injectDue(s.run, s.next, f, [&](const Input& in) { injectInput(this, in); });
-                if (s.next >= s.run.size() && f > (int)s.run.back().frame + 240) s.playing = false;
-            } else if (cfgFast().linkXd && cfg().xdLoaded) {
-                // xdBot (or you) drives the inputs: XFC just follows the frame counter and announces each analysed click
-                if (f < s.lastFrame || s.lastFrame < 0) {
-                    s.nextClick = 0; s.nextInput = 0; if (s.hud) s.hud->resetCounts(); clearRings();
-                    while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame < f) s.nextClick++;   // resync: never replay old clicks as a burst
-                }
-                while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame <= f) {
-                    if ((int)s.macro.inputs[s.clickInput[s.nextClick]].frame >= s.lastFrame) s.announce(s.nextClick);
-                    s.nextClick++;
-                }
-                s.lastFrame = f;
-            }
-        } else if (pl && this == (GJBaseGameLayer*)pl && s.simulating) {
-            long f = s.hiMode ? s.hiStep : currentFrame(this);
-            injectDue(s.run, s.next, f, [&](const Input& in) { injectInput(this, in); });
-        }
+        bool mine = pl && this == (GJBaseGameLayer*)pl;
+        int before = mine ? currentFrame(this) : 0;
         GJBaseGameLayer::processCommands(dt);
+        if (!mine) return;
+        int f = currentFrame(this);
+        if (s.simulating) {
+            long fs = s.hiMode ? s.hiStep + (long)(f - before) : (long)f;
+            injectDue(s.run, s.next, fs, [&](const Input& in) { injectInput(this, in); });
+            if (cfg().fixes) applyFixes(this, s.runFix, s.nextFix, fs);
+            return;
+        }
+        if (s.playing) {
+            if (m_player1 && m_player1->m_isDead) return;
+            injectDue(s.run, s.next, f, [&](const Input& in) { injectInput(this, in); });
+            if (cfg().fixes) applyFixes(this, s.runFix, s.nextFix, f);
+            if (s.next >= s.run.size() && f > (int)s.run.back().frame + 240) s.playing = false;
+        } else if (cfgFast().linkXd && cfg().xdLoaded && !s.windows.empty()) {
+            f = std::max(0, f - cfg().xdOff);          // xdBot works with (frame - its Frame Offset setting)
+            // xdBot (or you) drives the inputs: XFC follows the frame counter; real presses (handleButton below) announce too
+            if (f < s.lastFrame || s.lastFrame < 0) {
+                s.nextClick = 0; s.nextInput = 0; s.resetAnnounced(); if (s.hud) s.hud->resetCounts(); clearRings();
+                while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame < f) s.nextClick++;
+            }
+            while (s.nextClick < s.clickInput.size() && (int)s.macro.inputs[s.clickInput[s.nextClick]].frame <= f) {
+                s.announce(s.nextClick);
+                s.nextClick++;
+            }
+            s.lastFrame = f;
+        }
+    }
+
+    // Live capture + real-press announcer. Runs after the original (xdBot's own hook has already done its work).
+    void handleButton(bool down, int button, bool isPlayer1) {
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+        auto& s = State::get();
+        auto pl = PlayLayer::get();
+        if (!pl || this != (GJBaseGameLayer*)pl || s.simulating) return;
+        int f = std::max(0, currentFrame(this) - (cfg().xdLoaded && cfg().linkXd ? cfg().xdOff : 0));
+        bool p2 = !isPlayer1;
+        if (s.playing) return;                                           // our own injection: already announced by frame
+        if (cfgFast().capture) {
+            if (!s.cap.empty() && f < s.cap.back().frame) s.cap.clear();   // a new attempt started
+            Input in; in.frame = (uint32_t)std::max(0, f); in.button = button; in.down = down; in.player2 = p2;
+            if (s.cap.size() < 200000) s.cap.push_back(in);
+        }
+        if (down && cfg().linkXd && !s.windows.empty()) s.onRealPress(f, button, p2);
     }
 };
 
@@ -409,11 +505,16 @@ class $modify(XFCPlay, PlayLayer) {
         PlayLayer::loadFromCheckpoint(c);
         if (c) m_gameState.m_currentProgress = c->m_gameState.m_currentProgress;   // frame always matches the checkpoint
         auto& s = State::get();
-        if (s.playing && !s.simulating) { s.next = 0; while (s.next < s.run.size() && (int)s.run[s.next].frame < m_gameState.m_currentProgress) s.next++; }
+        if (s.playing && !s.simulating) {
+            s.next = 0; while (s.next < s.run.size() && (int)s.run[s.next].frame <= m_gameState.m_currentProgress) s.next++;
+            s.nextFix = 0; while (s.nextFix < s.runFix.size() && (int)s.runFix[s.nextFix].frame <= m_gameState.m_currentProgress) s.nextFix++;
+        }
     }
     void levelComplete() {
         auto& s = State::get();
         if (s.simulating) { s.simDone = true; return; }                            // analysis reached the end: no end screen
+        if (s.playing) { s.playing = false; s.status = "Macro finished"; }
+        if (cfg().capture && !s.playing && s.hasCapture() && (s.windows.empty() || s.liveMacro)) s.commitCapture(false);
         PlayLayer::levelComplete();
     }
     void resetLevel() {
@@ -421,7 +522,7 @@ class $modify(XFCPlay, PlayLayer) {
         auto& s = State::get();
         if (s.playing || s.simulating) clearHeld(this);        // a respawn never keeps a button "held" from the previous attempt
         clearRings();
-        if (!s.simulating) { s.next = 0; s.nextClick = 0; s.nextInput = 0; s.lastFrame = -1; if (s.hud) s.hud->resetCounts(); }   // a death restarts the macro from its first input
+        if (!s.simulating) { s.next = 0; s.nextFix = 0; s.nextClick = 0; s.nextInput = 0; s.lastFrame = -1; s.resetAnnounced(); if (s.hud) s.hud->resetCounts(); }   // a new attempt replays the macro from its first input
     }
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
@@ -439,7 +540,19 @@ class $modify(XFCPlay, PlayLayer) {
 
     void destroyPlayer(PlayerObject* p, GameObject* hazard) {
         auto& s = State::get();
-        if (!s.simulating) { PlayLayer::destroyPlayer(p, hazard); return; }
+        if (!s.simulating) {
+            if (s.playing) {
+                // The macro died while XFC plays it: a desync. The old code restarted it for ever (the endless loop). Now it
+                // is retried only as often as "Retries after a death" allows, then it stops with the frame it died on.
+                s.deaths++;
+                if (s.deaths > (int)cfg().retries) {
+                    s.playing = false;
+                    s.status = fmt::format("Macro died at frame {} - stopped (desync). Check the level / TPS / xdBot Accuracy", currentFrame(this));
+                    if (s.hud) s.hud->setStatus("XFC: " + s.status, {255, 90, 100}, 10.f);
+                }
+            }
+            PlayLayer::destroyPlayer(p, hazard); return;
+        }
         // the first frames after a (re)spawn can report a stale contact with a spike at the spawn point: not a real death
         if (currentFrame(this) <= 2) return;
         // noclip support: hazards the RECORDED run touched are never a death (a noclip macro touches many). Phase 1 of the
@@ -475,7 +588,7 @@ class $modify(XFCPlay, PlayLayer) {
 
 namespace {
 
-struct Ckpt { int frame; CheckpointObject* obj; };
+struct Ckpt { int frame; CheckpointObject* obj; size_t next, nextFix; };   // next / nextFix: how many inputs / fixes were already applied when it was taken
 
 struct GDBackend : Backend {
     State& s; PlayLayer* pl; int maxShift, horizon;
@@ -501,22 +614,22 @@ struct GDBackend : Backend {
     // After loading a checkpoint the game still remembers which buttons the PREVIOUS (failed) run was holding, and a
     // checkpoint stores no button state. Put the held-state back to exactly what the macro has at that frame - written
     // straight into the players so no extra click is generated - and drop commands queued by the old run.
-    void syncHeld(int frame) {
+    void syncHeld(size_t applied) {
         pl->m_queuedButtons.clear();
         for (PlayerObject* p : {pl->m_player1, pl->m_player2}) {
             if (!p) continue;
             for (int b = 1; b <= 3; b++) p->m_holdingButtons[b] = false;
         }
-        for (auto& h : heldAt(frame)) {                      // h.second = player2 flag
+        for (auto& h : heldAt(applied)) {                    // h.second = player2 flag
             PlayerObject* p = h.second ? pl->m_player2 : pl->m_player1;
             if (p) p->m_holdingButtons[h.first] = true;
         }
     }
 
-    std::vector<std::pair<int, bool>> heldAt(int frame) {      // (button, player2) held at `frame` in the recorded macro
+    std::vector<std::pair<int, bool>> heldAt(size_t applied) { // (button, player2) held after the first `applied` inputs of the recorded macro
         std::vector<std::pair<int, bool>> held;
-        for (auto& in : s.macro.inputs) {
-            if ((int)in.frame >= frame) break;
+        for (size_t i = 0; i < applied && i < s.macro.inputs.size(); i++) {
+            auto& in = s.macro.inputs[i];
             auto it = std::find_if(held.begin(), held.end(), [&](auto& h) { return h.first == in.button && h.second == in.player2; });
             if (in.down && it == held.end()) held.push_back({in.button, in.player2});
             if (!in.down && it != held.end()) held.erase(it);
@@ -558,9 +671,9 @@ struct GDBackend : Backend {
         s.run[ii].frame = (uint32_t)target;
         std::stable_sort(s.run.begin(), s.run.end(), [](auto& a, auto& b) { return a.frame < b.frame; });
         pl->loadFromCheckpoint(ck->obj);
-        syncHeld(ck->frame);
-        s.next = 0;
-        while (s.next < s.run.size() && (int)s.run[s.next].frame < ck->frame) s.next++;
+        syncHeld(ck->next);
+        s.next = ck->next;                                      // the moved click is always later than the checkpoint, so the first ck->next inputs are identical
+        s.runFix = s.macro.fixes; s.nextFix = ck->nextFix;
         s.simDied = false; s.simDone = false; s.simDeathFrac = 0; s.simGap = 0;
         qEnd = cf + horizon;
         return true;
@@ -601,9 +714,10 @@ struct GDBackend : Backend {
         std::stable_sort(s.run.begin(), s.run.end(), [](auto& a, auto& b) { return a.frame < b.frame; });
         s.hiMode = true; s.hiMul = M; s.hiStep = (long)ck->frame * M;
         pl->loadFromCheckpoint(ck->obj);
-        syncHeld(ck->frame);
-        s.next = 0;
-        while (s.next < s.run.size() && (long)s.run[s.next].frame < s.hiStep) s.next++;
+        syncHeld(ck->next);
+        s.next = ck->next;
+        s.runFix = s.macro.fixes; for (auto& x : s.runFix) x.frame *= (uint32_t)M;
+        s.nextFix = ck->nextFix;
         s.simDied = false; s.simDone = false; s.simDeathFrac = 0; s.simGap = 0;
         qEndHi = (long)(cf + std::min(horizon, 24)) * M;
         return true;
@@ -666,13 +780,19 @@ struct Driver : CCNode {
 
     void startLater(float) { this->unschedule(schedule_selector(Driver::startLater)); begin(); }
     int tickCount = 0;
+    // Watchdog: the analysis can never hang or repeat for ever. A click that does not finish inside kClickBudget seconds is
+    // skipped (marked "free", it simply gets no counter); a recording phase whose frame counter does not move for kStall
+    // seconds ends with an error instead of looping.
+    static constexpr double kClickBudget = 25.0, kStall = 12.0;
+    std::chrono::steady_clock::time_point clickStart = std::chrono::steady_clock::now(), frameMoved = std::chrono::steady_clock::now();
+    int lastSeenFrame = -1; size_t lastClickSeen = (size_t)-1;
 
     void begin() {
         s.starting = false;
         be = std::make_unique<GDBackend>(s, pl, maxShift, (int)optI("horizon"));
         s.clickInput.clear(); s.windows.clear(); s.summary = {};
         for (size_t i = 0; i < s.macro.inputs.size(); i++) if (s.macro.inputs[i].down) s.clickInput.push_back(i);
-        s.run = s.macro.inputs; s.next = 0;
+        s.run = s.macro.inputs; s.next = 0; s.runFix = s.macro.fixes; s.nextFix = 0;
         cfg().refresh();
         s.baseHazards.clear(); s.baseContacts = 0; s.baseFirstFrame = -1; s.baseRecording = cfg().noclip;
         s.simulating = true; s.simDied = false; s.simDone = false; s.simHazard = -1;
@@ -688,7 +808,7 @@ struct Driver : CCNode {
     void cleanRestart(float wait) {
         restartLevel(pl);
         s.simDied = false; s.simDone = false; s.simDeathFrac = 0; s.simGap = 0; s.simHazard = -1;
-        s.next = 0; s.run = s.macro.inputs;
+        s.next = 0; s.run = s.macro.inputs; s.runFix = s.macro.fixes; s.nextFix = 0;
         s.baseHazards.clear(); s.baseContacts = 0; s.baseFirstFrame = -1;
         for (auto& c : be->ckpts) c.obj->release();
         be->ckpts.clear();
@@ -706,7 +826,7 @@ struct Driver : CCNode {
         for (auto& c : be->ckpts) c.obj->release();
         be->ckpts.clear();
         this->unschedule(schedule_selector(Driver::tick));
-        if (p == Phase::Done) { s.summary = summarize(s.windows); s.buildInputClick(); s.saveCache(); }
+        if (p == Phase::Done) { s.summary = summarize(s.windows); s.buildInputClick(); s.resetAnnounced(); s.saveCache(); }
         else { s.windows.clear(); s.clickInput.clear(); s.inputClick.clear(); }
         s.hiMode = false; s.hiMul = 1;
         unhide();
@@ -730,8 +850,11 @@ struct Driver : CCNode {
         while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(8)) {      // small slice: the game keeps its frame rate while analysing
             if (recording) {
                 int f = currentFrame(pl);
+                if (f != lastSeenFrame) { lastSeenFrame = f; frameMoved = std::chrono::steady_clock::now(); }
+                else if (std::chrono::duration<double>(std::chrono::steady_clock::now() - frameMoved).count() > kStall)
+                    return finish(Phase::Failed, fmt::format("The level stopped advancing at frame {} - close the level, open it again and retry", f));
                 if (f % 120 == 0 && (be->ckpts.empty() || be->ckpts.back().frame != f)) {
-                    auto c = pl->createCheckpoint(); c->retain(); be->ckpts.push_back({f, c});
+                    auto c = pl->createCheckpoint(); c->retain(); be->ckpts.push_back({f, c, s.next, s.nextFix});
                 }
                 if (!be->stepOne()) return finish(Phase::Failed, "Step desync - physics must run at 240 TPS; retry");
                 if (s.simDied && f <= 3 && restarts < 5) { restarts++; cleanRestart(0.3f); return; }   // died while the level was still starting: try again
@@ -750,6 +873,15 @@ struct Driver : CCNode {
             } else {
                 if (clickIdx >= s.clickInput.size()) return finish(Phase::Done, fmt::format("Done - {} clicks analysed", s.windows.size()) + (noclipNote.empty() ? std::string() : "  [" + noclipNote + "]"));
                 be->deadline = t0 + std::chrono::milliseconds(8);
+                if (lastClickSeen != clickIdx) { lastClickSeen = clickIdx; clickStart = std::chrono::steady_clock::now(); }
+                if (std::chrono::duration<double>(std::chrono::steady_clock::now() - clickStart).count() > kClickBudget) {
+                    log::warn("XFC: click {} skipped (took longer than {} s)", (int)clickIdx + 1, (int)kClickBudget);
+                    Window skip; skip.capped = true; skip.early = skip.late = maxShift; skip.frames = 31.0; skip.tier = tierFor(31.0);
+                    be->active = false; be->yielded = false; be->memo.clear(); s.hiMode = false; s.hiMul = 1;
+                    s.windows.push_back(skip); clickIdx++;
+                    s.progress = 0.5f + 0.5f * clickIdx / s.clickInput.size();
+                    continue;
+                }
                 auto w = analyzeClick(*be, clickIdx, maxShift);
                 if (be->yielded) { be->yielded = false; break; }      // slice over: continue next frame, nothing blocks
                 s.windows.push_back(w); be->memo.clear();

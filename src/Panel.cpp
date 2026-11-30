@@ -155,6 +155,7 @@ protected:
     std::array<CCDrawNode*, kTierCount> m_sw{};
     CCLabelBMFont* m_summary = nullptr;
     CCLabelBMFont* m_xdInfo = nullptr;
+    CCLabelBMFont* m_capInfo = nullptr;
     CCLabelBMFont* m_count = nullptr;
     TextInput* m_search = nullptr;
     std::string m_query;
@@ -381,6 +382,7 @@ protected:
             txt(name, 0.36f, cur ? kText : ccColor3B{208, 208, 232}, {12, h / 2 + 7}, node, {0.f, 0.5f}, p.w - 200.f);
             bool fromXd = !xdDir.empty() && m_files[i].parent_path() == xdDir;
             std::string sub = fromXd ? "xdBot folder" : "XFC folder";
+            if (i < State::get().recents().size() && !cur) sub = "recent  -  " + sub;
             ccColor3B subCol = fromXd ? kWarn : kDim;
             if (cur) {
                 auto& s = State::get();
@@ -491,6 +493,15 @@ protected:
         note(p, "2. SEND it to xdBot, then in xdBot: Load > Play.");
         note(p, "3. XFC follows the frame counter: rows, circles, frames and ms");
         note(p, "    fire on every analysed click. No xdBot changes needed.");
+        section(p, "LIVE CAPTURE - no macro file needed");
+        addToggle(p, "live-capture", "Capture the real inputs");
+        int rc = beginRow(p, "", kRowH); m_capInfo = txt("", 0.3f, kText, {12, kRowH / 2}, p.rows[rc].node, {0.f, 0.5f}, p.w - 24);
+        addButtonRow(p, "Use the captured run as macro", "USE", kGood, menu_selector(XFCPanel::onUseCapture));
+        addButtonRow(p, "Use it and analyse right now", "ANALYZE", kWarn, menu_selector(XFCPanel::onAnalyzeCapture));
+        note(p, "1. Play your macro with xdBot (Load > Play) until the level ends.");
+        note(p, "2. XFC recorded every click with its exact frame; the run becomes");
+        note(p, "    the macro automatically when the level is completed.");
+        note(p, "3. Press ANALYZE (it is the same macro xdBot played, nothing to load).");
         endPage(5);
     }
 
@@ -499,6 +510,7 @@ protected:
         makePage(6, m_tabs[6]); auto& p = m_pages[6];
         section(p, "ANALYSIS");
         addToggle(p, "noclip-support", "Noclip macro support");
+        addToggle(p, "apply-frame-fixes", "Apply xdBot frame fixes");
         addStep(p, "max-shift", "Max window searched (f)");
         addStep(p, "horizon", "Survive-check length (f)");
         section(p, "SOUND");
@@ -559,6 +571,8 @@ protected:
     void onStop(CCObject*) { State::get().stopPlayback(); }
     void onAnalyze(CCObject*) { State::get().startAnalysis(); if (started()) this->onClose(nullptr); }
     void onSend(CCObject*) { State::get().sendToXdbot(); }
+    void onUseCapture(CCObject*) { State::get().commitCapture(true); queueList(); }
+    void onAnalyzeCapture(CCObject*) { auto& s = State::get(); if (s.commitCapture(true)) { s.startAnalysis(); if (started()) this->onClose(nullptr); } }
     void onGeode(CCObject*) { geode::openSettingsPopup(Mod::get()); }
 
     void onToggle(CCObject* o) {
@@ -611,6 +625,10 @@ protected:
             m_summary->setString(s.summary.total ? fmt::format("{} clicks   tightest window {:.3f} f", s.summary.total, s.summary.tightest).c_str()
                                                  : "No analysis yet - load a macro and press ANALYZE");
             m_summary->limitLabelWidth(CW - 12, 0.3f, 0.1f);
+        }
+        if (m_capInfo) {
+            m_capInfo->setString(s.hasCapture() ? fmt::format("captured: {} real inputs (last frame {})", s.cap.size(), (int)s.cap.back().frame).c_str() : "nothing captured yet");
+            m_capInfo->limitLabelWidth(CW - 24, 0.3f, 0.1f);
         }
         if (m_xdInfo) {
             auto xd = Loader::get()->getLoadedMod("zilko.xdbot");

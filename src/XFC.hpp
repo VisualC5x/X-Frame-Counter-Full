@@ -31,7 +31,7 @@ inline constexpr SetDef kSetDefs[] = {
     {"show-hud", 1}, {"show-tiers", 1}, {"show-ms", 1}, {"hud-scale", 1.0}, {"show-rings", 1}, {"ring-label", 1},
     {"ring-scale", 1.0}, {"ring-time", 1.5}, {"tps-enabled", 0}, {"tps", 240}, {"fps-enabled", 0}, {"fps", 60},
     {"link-xdbot", 1}, {"max-shift", 30}, {"horizon", 300}, {"show-frame", 1}, {"keep-last-window", 1},
-    {"tier-sounds", 1}, {"sound-volume", 0.6}, {"noclip-support", 1}, };
+    {"tier-sounds", 1}, {"sound-volume", 0.6}, {"noclip-support", 1}, {"live-capture", 1}, {"play-retries", 0}, {"apply-frame-fixes", 1}, };
 inline double setDef(std::string_view k) { for (auto& d : kSetDefs) if (k == d.k) return d.v; return 0; }
 }
 inline bool optB(std::string_view k) { auto m = Mod::get(); return m->hasSetting(k) ? m->getSettingValue<bool>(k) : detail::setDef(k) != 0; }
@@ -42,15 +42,20 @@ inline int64_t optI(std::string_view k) { auto m = Mod::get(); return m->hasSett
 // settings map: they read this plain struct. It is refreshed when a level starts, when the menu changes something and
 // at most once per ~0.5 s of game time (cfg() below), so a changed setting still applies by itself.
 struct Cfg {
-    bool tpsOn = false, fpsOn = false, linkXd = true, rings = true, noclip = true;
+    bool tpsOn = false, fpsOn = false, linkXd = true, rings = true, noclip = true, capture = true, fixes = true;
+    int64_t retries = 0;
+    int xdOff = 0;                      // xdBot "Frame Offset" setting: xdBot plays / records at (frame - offset)
     int64_t tps = 240;
     bool xdLoaded = false;
     int tick = 0;
     void refresh() {
         tpsOn = optB("tps-enabled"); fpsOn = optB("fps-enabled"); linkXd = optB("link-xdbot");
         rings = optB("show-rings"); noclip = optB("noclip-support");
+        capture = optB("live-capture"); fixes = optB("apply-frame-fixes"); retries = optI("play-retries");
         tps = optI("tps");
         xdLoaded = Loader::get()->getLoadedMod("zilko.xdbot") != nullptr;
+        xdOff = 0;
+        if (auto xd = Loader::get()->getLoadedMod("zilko.xdbot")) if (xd->hasSetting("frame_offset")) xdOff = (int)xd->getSettingValue<int64_t>("frame_offset");
         tick = 0;
     }
 };
@@ -105,8 +110,25 @@ struct State {
     bool xdbotLoaded() const;
     bool sendToXdbot();                 // copy current macro into xdBot's macro folder
     std::filesystem::path xdbotFolder();
-    void announce(size_t ordinal);
+    void announce(size_t ordinal, int realFrame = -1);
     std::vector<Input> run;             // inputs actually injected this run (normal or shifted)
+    std::vector<Fix> runFix;            // xdBot frame fixes of this run (positions forced on given frames)
+    size_t nextFix = 0;
+    int deaths = 0;                     // deaths of the macro while XFC plays it (the old code restarted it forever)
+    std::vector<char> announced;        // per click: already shown this attempt (frame-based and real-press announcers share it)
+    void resetAnnounced() { announced.assign(windows.size(), 0); }
+    void onRealPress(int frame, int button, bool player2);   // a real press seen while a macro plays (xdBot or us): shown at once
+
+    // recent macros: the last loaded one is always first in the list
+    std::vector<std::string> recents() const;
+    void pushRecent(const std::string& path);
+
+    // live capture: every input the game really receives is recorded with its exact frame, so a macro played by xdBot
+    // itself can be measured without any macro file. Committed when the level is completed (or by the USE button).
+    std::vector<Input> cap;
+    bool commitCapture(bool force);
+    bool hasCapture() const { return !cap.empty(); }
+    bool liveMacro = false;
 
     // analysis
     Phase phase = Phase::Idle;

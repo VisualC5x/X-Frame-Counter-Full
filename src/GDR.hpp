@@ -8,6 +8,8 @@
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <tuple>
 
 namespace xfc {
 
@@ -18,8 +20,16 @@ struct Input {
     bool     player2 = false;
 };
 
+// xdBot "Frame Fixes": the exact player position xdBot forces on a given frame while playing (0 = field not recorded).
+struct Fix {
+    uint32_t frame = 0;
+    float p1x = 0, p1y = 0, p2x = 0, p2y = 0;
+};
+
 struct Macro {
     std::string author, botName, botVersion, levelName;
+    std::vector<Fix> fixes;
+    int frameShift = 0;                 // +1 for xdBot macros older than v2.3.6 (same rule as xdBot's own importer)
     int         levelId = 0;
     double      fps = 240.0;
     double      duration = 0.0;
@@ -188,15 +198,65 @@ inline Macro parseMacro(const uint8_t* data, size_t size) {
                 }
                 if (haveFrame) m.inputs.push_back(in);
             }
+        } else if (s == "frameFixes") {
+            uint64_t cnt; auto a = r.head(cnt);
+            if (a.kind == 6) { for (uint64_t z = 0; z < cnt && !r.bad; z++) { r.skip(); r.skip(); } continue; }
+            if (a.kind != 5) continue;
+            m.fixes.reserve((size_t)std::min<uint64_t>(cnt, 1u << 22));
+            for (uint64_t i = 0; i < cnt && !r.bad; i++) {
+                uint64_t fn; auto o = r.head(fn);
+                if (o.kind == 5) { for (uint64_t z = 0; z < fn && !r.bad; z++) r.skip(); continue; }
+                if (o.kind != 6) continue;
+                Fix fx; bool haveFrame = false;
+                for (uint64_t j = 0; j < fn && !r.bad; j++) {
+                    auto fk = r.scalar();
+                    if (fk.kind != 4) { r.skip(); continue; }
+                    if (fk.s == "frame") { auto fv = r.scalar(); double d = r.num(fv); fx.frame = d < 0 ? 0u : (uint32_t)d; haveFrame = true; }
+                    else if (fk.s == "p1" || fk.s == "p2") {
+                        uint64_t pn; auto pv = r.head(pn);
+                        if (pv.kind == 5) { for (uint64_t z = 0; z < pn && !r.bad; z++) r.skip(); continue; }
+                        if (pv.kind != 6) continue;
+                        for (uint64_t k2 = 0; k2 < pn && !r.bad; k2++) {
+                            auto pk = r.scalar(); auto pvv = r.scalar();
+                            float x = (float)r.num(pvv);
+                            if (pk.s == "x") (fk.s == "p1" ? fx.p1x : fx.p2x) = x;
+                            else if (pk.s == "y") (fk.s == "p1" ? fx.p1y : fx.p2y) = x;
+                        }
+                    } else r.skip();
+                }
+                if (haveFrame) m.fixes.push_back(fx);
+            }
         } else {
             r.skip();
         }
+    }
+    // xdBot's importer shifts every frame of a macro recorded by xdBot < v2.3.6 by +1 (Replay::importData). Do exactly the same,
+    // otherwise every click of such a macro is measured / played one frame early.
+    if (m.botName == "xdBot") {
+        int shift = 1;
+        std::string v = m.botVersion;
+        if (!v.empty() && (v[0] == 'v' || v[0] == 'V')) v.erase(0, 1);
+        std::vector<int> parts; bool numeric = !v.empty(); size_t pos = 0;
+        while (pos <= v.size() && numeric) {
+            size_t d = v.find('.', pos); std::string t = v.substr(pos, d == std::string::npos ? std::string::npos : d - pos);
+            if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) { numeric = false; break; }
+            parts.push_back(std::atoi(t.c_str()));
+            if (d == std::string::npos) break;
+            pos = d + 1;
+        }
+        if (numeric && parts.size() <= 3) {
+            while (parts.size() < 3) parts.push_back(0);
+            if (std::make_tuple(parts[0], parts[1], parts[2]) >= std::make_tuple(2, 3, 6)) shift = 0;
+        }
+        m.frameShift = shift;
+        if (shift) { for (auto& in : m.inputs) in.frame += (uint32_t)shift; for (auto& fx : m.fixes) fx.frame += (uint32_t)shift; }
     }
     // A file cut off in the middle still gives every input that was read; only a macro with nothing usable is an error.
     if (m.inputs.empty()) m.error = r.bad ? "Corrupted .gdr (bad MessagePack)" : "Macro has no inputs (0 clicks found)";
     // STABLE sort: two inputs on the same frame (release + press of a spam, P1 + P2) must keep their recorded order
     std::stable_sort(m.inputs.begin(), m.inputs.end(),
         [](const Input& a, const Input& b) { return a.frame < b.frame; });
+    std::stable_sort(m.fixes.begin(), m.fixes.end(), [](const Fix& a, const Fix& b) { return a.frame < b.frame; });
     return m;
 }
 
