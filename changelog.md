@@ -1,5 +1,21 @@
 # Changelog
 
+## v3.16.1
+- xdBot "Frame Offset" setting is honoured while following / capturing xdBot (xdBot plays at frame - offset; XFC compared raw frames, so every window was shifted when the offset was not 0)
+
+## v3.16.0
+<cy>Exact frames like xdBot, no more endless loop</c>
+- <cr>Build fix</c>: removed the stale src/main.cpp (a second copy of the menu buttons with the same class names + a setting that does not exist) - it was still in the source and compiled together with Entry.cpp
+- <cj>Same timing as xdBot</c>: inputs are now applied AFTER the physics command step and compared with the frame read after it (like xdBot's handlePlaying), every due input at once. Before, XFC clicked one step later than xdBot, so clicks were late and the re-simulation did not reproduce the recorded run
+- <cj>Same frame numbers as xdBot</c>: macros recorded by xdBot older than v2.3.6 are shifted by +1 frame exactly like xdBot's own importer
+- <cj>Frame fixes</c>: the recorded player positions (xdBot Accuracy = Frame Fixes) are applied in own playback and in the analysis (setting: Apply xdBot frame fixes)
+- <cj>Checkpoint resume is exact</c>: every checkpoint remembers how many inputs / fixes were already applied; the held-button state is rebuilt from that, no frame guessing
+- <cr>Endless loop fixed</c>: when the macro died while XFC played it, it was restarted for ever. Now it stops on the first death and says on which frame (setting: Retries after a death). The analysis has a watchdog: a click that takes longer than 25 s is skipped, a recording phase that stops advancing ends with an error
+- <cj>Every click is shown</c>: real presses seen by the game (xdBot's playback) are matched to the nearest analysed click and announced with their real frame, each click once per attempt (the frame-only announcer could lose clicks)
+- <cj>Live capture</c> (menu > xdBot): play the macro with xdBot, XFC records every real input with its exact frame, the run becomes the macro when the level is completed, press ANALYZE - no macro file needed
+- <cj>Recent macros</c>: the macro you load is always first in the list
+- Cache file name now contains a hash of the macro, so an edited macro never reuses an old analysis (press ANALYZE once more)
+
 ## v3.15.2
 <cy>No more freeze, no more lost clicks</c>
 - <cr>Fixed the crash-like freeze</c> (game open but "Not responding") during ANALYZE: the re-simulation ran a whole click (dozens of 600-frame runs) in one go on the main thread. It is now cut into small slices (8 ms per frame), the game stays responsive and shows `click N/M`

@@ -7,7 +7,7 @@
   },
   "id": "lntb017.xfc",
   "name": "X FRAME COUNTER",
-  "version": "v3.15.2",
+  "version": "v3.16.1",
   "developers": [
     "LNTB017"
   ],
@@ -181,6 +181,26 @@
       "type": "color",
       "default": "#ff64e6",
       "name": "Colour 13-15 f"
+    },
+    "live-capture": {
+      "type": "bool",
+      "default": true,
+      "name": "Capture real inputs (xdBot playback)",
+      "description": "Every input the game really receives is recorded with its exact frame, so a macro played by xdBot can be analysed without loading any macro file in XFC."
+    },
+    "apply-frame-fixes": {
+      "type": "bool",
+      "default": true,
+      "name": "Apply xdBot frame fixes",
+      "description": "Like xdBot with Accuracy = Frame Fixes: the recorded player position is forced on the recorded frames (own playback and analysis)."
+    },
+    "play-retries": {
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 20,
+      "name": "Retries after a death (own playback)",
+      "description": "0 = the macro stops at the first death and says on which frame (no endless loop)."
     }
   }
 }
