@@ -13,7 +13,7 @@ static void in(B& b, uint32_t frame, int btn, bool p2, bool down, bool wide) {
 int main() {
     B b; b.push_back(0x87);
     s(b, "author"); s(b, "me");
-    s(b, "bot"); b.push_back(0x82); s(b, "name"); s(b, "xdBot"); s(b, "version"); s(b, "2.0");
+    s(b, "bot"); b.push_back(0x82); s(b, "name"); s(b, "xdBot"); s(b, "version"); s(b, "v2.3.6");
     s(b, "framerate"); b.push_back(0xca); b.push_back(0x43); b.push_back(0x70); b.push_back(0); b.push_back(0);   // 240.0f
     s(b, "extra"); b.push_back(0x92); b.push_back(0x81); s(b, "k"); b.push_back(1); b.push_back(5);                // unknown nested value
     s(b, "level"); b.push_back(0x82); s(b, "id"); b.push_back(0xce); b.push_back(0); b.push_back(0x0f); b.push_back(0x42); b.push_back(0x40); s(b, "name"); s(b, "Lvl");
@@ -31,5 +31,16 @@ int main() {
     assert(cut.inputs.size() >= 3);
     assert(!parseMacro((const uint8_t*)"{\"a\":1}", 7).ok());
     assert(!parseMacro((const uint8_t*)"\x81\xa1x\x01", 4).ok());
+    // legacy xdBot (< v2.3.6): every frame is shifted by +1, exactly like xdBot's importer
+    {
+        B c; c.push_back(0x83);
+        s(c, "bot"); c.push_back(0x82); s(c, "name"); s(c, "xdBot"); s(c, "version"); s(c, "v2.2.0");
+        s(c, "frameFixes"); c.push_back(0x91); c.push_back(0x82); s(c, "frame"); c.push_back(20);
+        s(c, "p1"); c.push_back(0x82); s(c, "x"); c.push_back(7); s(c, "y"); c.push_back(9);
+        s(c, "inputs"); c.push_back(0x91); in(c, 10, 1, false, true, false);
+        Macro l = parseMacro(c.data(), c.size());
+        assert(l.ok() && l.frameShift == 1 && l.inputs[0].frame == 11);
+        assert(l.fixes.size() == 1 && l.fixes[0].frame == 21 && l.fixes[0].p1x == 7.f && l.fixes[0].p1y == 9.f);
+    }
     std::puts("GDR parser OK");
 }
