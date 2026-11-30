@@ -41,6 +41,18 @@ jobs:
           - { name: Android64, os: ubuntu-latest,  target: Android64 }
     steps:
       - uses: actions/checkout@v4
+      # The pinned bindings build their codegen from source; on the Windows runner PEGTL's std::filesystem test can fail and it
+      # then asks for Boost. Point CMake at the Boost that is preinstalled on the runner so that fallback succeeds.
+      - name: Windows - expose the preinstalled Boost to CMake
+        if: matrix.config.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $b = Get-ChildItem env: | Where-Object { $_.Name -like 'BOOST_ROOT_*' } | Sort-Object Name | Select-Object -Last 1
+          if ($b) {
+            "BOOST_ROOT=$($b.Value)" >> $env:GITHUB_ENV
+            "Boost_ROOT=$($b.Value)" >> $env:GITHUB_ENV
+            Write-Host "Boost: $($b.Value)"
+          } else { Write-Host "No preinstalled Boost found" }
       - name: Build with Geode
         uses: geode-sdk/build-geode-mod@main
         with:
