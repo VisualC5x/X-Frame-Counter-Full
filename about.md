@@ -1,5 +1,5 @@
 # <cj>X FRAME COUNTER</c>
-<cy>by LNTB017</c>  -  <cg>v3.15.2</c>
+<cy>by LNTB017</c>  -  <cg>v3.16.2</c>
 
 <cb>The exact click window of every click in a .gdr macro.</c>
 GD 2.2074  -  any macro TPS  -  Windows + Android 64
@@ -8,7 +8,7 @@ GD 2.2074  -  any macro TPS  -  Windows + Android 64
 
 ---
 
-<cg>v3.15.2</c>: analysis no longer freezes the game, clicks are never lost.
+<cg>v3.16.2</c>: exact frames like xdBot (timing, frame offset, frame fixes), no endless macro loop, much faster analysis with time limits, live capture of xdBot inputs (no macro file needed), recent macros first.
 
 ## <co>What it does</c>
 Every click is re-played <cj>earlier</c> and <cj>later</c>, frame by frame, until the attempt dies.

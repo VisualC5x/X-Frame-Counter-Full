@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.16.2
+- Analysis is ~6x faster: sub-frame refinement uses 1/16 frame (was 1/64) over a shorter high-TPS horizon
+- Hard limits: a click that takes more than 10 s is skipped, the whole measuring phase stops after 8 min with a partial result (it can no longer run for 20+ minutes)
+
 ## v3.16.1
 - xdBot "Frame Offset" setting is honoured while following / capturing xdBot (xdBot plays at frame - offset; XFC compared raw frames, so every window was shifted when the offset was not 0)
 
