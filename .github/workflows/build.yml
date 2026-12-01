@@ -27,6 +27,10 @@ jobs:
         run: |
           v=$(python3 -c "import json;print(json.load(open('mod.json'))['version'])")
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          # about.md, README.md and changelog.md must name this version (no stale version anywhere)
+          for f in about.md README.md changelog.md; do
+            grep -q "$v" "$f" || { echo "::error::$f does not mention $v - update it"; exit 1; }
+          done
 
   build:
     name: Build ${{ matrix.config.name }}
@@ -78,7 +82,7 @@ jobs:
           test -n "$(find "${{ steps.combine.outputs.build-output }}" -name '*.geode' | head -1)"
       - uses: actions/upload-artifact@v4
         with:
-          name: XFC-${{ needs.check.outputs.version }}-Windows-Android64
+          name: XFC-${{ needs.check.outputs.version }}-Win64
           path: ${{ steps.combine.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 14
