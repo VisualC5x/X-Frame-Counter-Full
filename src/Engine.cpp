@@ -719,7 +719,7 @@ struct GDBackend : Backend {
         s.runFix = s.macro.fixes; for (auto& x : s.runFix) x.frame *= (uint32_t)M;
         s.nextFix = ck->nextFix;
         s.simDied = false; s.simDone = false; s.simDeathFrac = 0; s.simGap = 0;
-        qEndHi = (long)(cf + std::min(horizon, 24)) * M;
+        qEndHi = (long)(cf + std::min(horizon, 16)) * M;
         return true;
     }
     bool hiSurvives(size_t click, long off, int M, double& deathFrac) {
@@ -741,7 +741,7 @@ struct GDBackend : Backend {
         return r.ok;
     }
     bool refineSub(size_t click, double& fe, double& fl) override {
-        const int M = 64; double d = 0;
+        const int M = 16; double d = 0;
         if (!hiSurvives(click, 0, M, d)) return false;               // high-TPS base run must itself survive
         auto side = [&](int dir) -> double {
             if (!allowed(click, dir)) return 0.0;
@@ -783,7 +783,8 @@ struct Driver : CCNode {
     // Watchdog: the analysis can never hang or repeat for ever. A click that does not finish inside kClickBudget seconds is
     // skipped (marked "free", it simply gets no counter); a recording phase whose frame counter does not move for kStall
     // seconds ends with an error instead of looping.
-    static constexpr double kClickBudget = 25.0, kStall = 12.0;
+    static constexpr double kClickBudget = 10.0, kStall = 12.0, kTotalBudget = 480.0;   // per click / frozen frame counter / whole phase 2 (8 min)
+    std::chrono::steady_clock::time_point phase2Start{}; bool phase2Started = false;
     std::chrono::steady_clock::time_point clickStart = std::chrono::steady_clock::now(), frameMoved = std::chrono::steady_clock::now();
     int lastSeenFrame = -1; size_t lastClickSeen = (size_t)-1;
 
@@ -873,6 +874,16 @@ struct Driver : CCNode {
             } else {
                 if (clickIdx >= s.clickInput.size()) return finish(Phase::Done, fmt::format("Done - {} clicks analysed", s.windows.size()) + (noclipNote.empty() ? std::string() : "  [" + noclipNote + "]"));
                 be->deadline = t0 + std::chrono::milliseconds(8);
+                if (!phase2Started) { phase2Started = true; phase2Start = std::chrono::steady_clock::now(); }
+                if (std::chrono::duration<double>(std::chrono::steady_clock::now() - phase2Start).count() > kTotalBudget) {
+                    // never run for 20 minutes: the clicks that were not reached get a neutral window and the analysis ends
+                    size_t left = s.clickInput.size() - clickIdx;
+                    for (size_t k = clickIdx; k < s.clickInput.size(); k++) { Window sk; sk.capped = true; sk.early = sk.late = maxShift; sk.frames = 31.0; sk.tier = tierFor(31.0); s.windows.push_back(sk); }
+                    be->active = false; be->yielded = false; be->memo.clear(); s.hiMode = false; s.hiMul = 1;
+                    clickIdx = s.clickInput.size();
+                    noclipNote = fmt::format("time limit: {} clicks not measured", (int)left);
+                    return finish(Phase::Done, fmt::format("Done (partial) - {} clicks analysed, {} skipped: the level is too heavy - turn off Show Hitboxes / Trajectory mods and retry", (int)(s.windows.size() - left), (int)left));
+                }
                 if (lastClickSeen != clickIdx) { lastClickSeen = clickIdx; clickStart = std::chrono::steady_clock::now(); }
                 if (std::chrono::duration<double>(std::chrono::steady_clock::now() - clickStart).count() > kClickBudget) {
                     log::warn("XFC: click {} skipped (took longer than {} s)", (int)clickIdx + 1, (int)kClickBudget);
